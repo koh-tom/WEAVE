@@ -227,6 +227,7 @@ Host API v1 (Wasm から呼べる関数): `os_api_publish` / `os_api_subscribe` 
 | `weave doctor` | 環境の自己診断 |
 | `weave add <plugin.wasm> [--yes]` | 権限を確かめて承認 (承認したものはプラグイン指定なしの `weave run` で起動) |
 | `weave list` / `weave remove <name>` | 承認したプラグインと今の状態 / 承認の取り消し |
+| `weave history [--since 10m] [--last N] [--json]` | 事故の履歴: 止まった・そのせいで止まったもの・直し方・戻った (止まっていた時間)・止めた理由を時系列で。配信の後の振り返り用 |
 | `weave setup` | OBS の WebSocket 設定を読み、つながるか確かめて `weave.json` に書く |
 | `weave wrap add <name> [--allow A,B:target] [--rate N]` | 既存ツールを ObsGate (`:4456`) の下に置く。`--allow` なしなら学習モード |
 | `weave wrap list` / `show <name>` / `lock <name>` / `remove <name>` | ラップしたツールの一覧 / 接続先とパスワード / 学習した操作を宣言にする / やめる |
@@ -236,7 +237,7 @@ Host API v1 (Wasm から呼べる関数): `os_api_publish` / `os_api_subscribe` 
 
 主な起動オプション: `--mock-obs` / `--real-obs --obs-port --obs-pass` / `--mock-twitch <scenario> [--mock-twitch-once]` /
 `--no-twitch` / `--gate-port` / `--wrap-dir` / `--no-gate` / `--bind` / `--dash-port` / `--node-port` / `--introspection off|metadata|contents` /
-`--signature-mode off|warn|strict` / `--approval-mode off|warn|strict` / `--audit-log` / `--state-dir` / `--no-snapshot` /
+`--signature-mode off|warn|strict` / `--approval-mode off|warn|strict` / `--audit-log` / `--history` / `--state-dir` / `--no-snapshot` /
 `--streamelements-channel <id>` (JWT は環境変数 `STREAMELEMENTS_JWT` のみ) / `--streamlabs` (トークンは環境変数 `STREAMLABS_SOCKET_TOKEN` のみ)。`./zig-out/bin/WEAVE --help` で全て表示。
 
 ---

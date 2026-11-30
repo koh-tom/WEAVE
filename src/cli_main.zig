@@ -24,6 +24,7 @@ const approval = @import("security/approval.zig");
 const signing = @import("security/signing.zig");
 const blast = @import("audit/blast.zig");
 const quick = @import("cli_quick.zig");
+const history = @import("cli_history.zig");
 
 const Conn = struct { host: []const u8, port: u16, path: []const u8, token: ?[]const u8 };
 
@@ -51,6 +52,7 @@ fn usage() void {
         \\  weave init <name> [--lang zig|as]      プラグインのひな形を作る (as = AssemblyScript)
         \\  weave demo [name] [args]                デモ台本を実行 (名前なしで一覧)
         \\  weave record <file>                     全イベントを JSONL に記録 (weave run --replay <file> で再生)
+        \\  weave history [--since 10m] [--last N]  止まった・戻った・止めた理由を時系列で (配信の後の振り返り)
         \\
         \\  共通: --url ws://127.0.0.1:3030/ws  --token <t> (または WEAVE_DASHBOARD_TOKEN)
         \\
@@ -702,6 +704,7 @@ fn realMain() !void {
     if (std.mem.eql(u8, cmd, "remove")) return cmdRemove(allocator, rest);
     if (std.mem.eql(u8, cmd, "demo")) return cmdDemo(allocator, rest);
     if (std.mem.eql(u8, cmd, "record")) return cmdRecord(allocator, rest);
+    if (std.mem.eql(u8, cmd, "history")) return history.cmdHistory(allocator, rest);
     if (std.mem.eql(u8, cmd, "topic") and rest.len >= 1) {
         if (std.mem.eql(u8, rest[0], "pub")) return cmdTopicPub(allocator, rest[1..]);
         if (std.mem.eql(u8, rest[0], "echo")) return cmdTopicEcho(allocator, rest[1..]);

@@ -1,16 +1,21 @@
 const std = @import("std");
 const event_bus = @import("event_bus.zig");
+const journal = @import("journal.zig");
 
 /// 監査ログ: core.security.* イベントを JSON Lines でファイルに追記する。
 /// 「セキュリティが効いた証跡」を残し、Dashboard/CLI から後追いできるようにする。
+/// 上限サイズ (既定 5 MB) を超えたら audit.log.1 .2 .3 に世代を回す (journal.RotatingFile)。
 pub const AuditLog = struct {
     allocator: std.mem.Allocator,
-    path: []const u8,
-    mutex: std.Thread.Mutex = .{},
+    file: journal.RotatingFile,
     count: usize = 0,
 
     pub fn init(allocator: std.mem.Allocator, path: []const u8) AuditLog {
-        return .{ .allocator = allocator, .path = path };
+        return .{ .allocator = allocator, .file = .{ .path = path } };
+    }
+
+    pub fn initMax(allocator: std.mem.Allocator, path: []const u8, max_bytes: u64) AuditLog {
+        return .{ .allocator = allocator, .file = .{ .path = path, .max_bytes = max_bytes } };
     }
 
     /// core.security.# を購読して以後のセキュリティイベントを記録する。
@@ -32,13 +37,8 @@ pub const AuditLog = struct {
         const pl = if (payload.len > 0) payload else "{}";
         try line.writer(self.allocator).print("{{\"ts\":{},\"topic\":\"{s}\",\"payload\":{s}}}\n", .{ ts, topic, pl });
 
-        self.mutex.lock();
-        defer self.mutex.unlock();
-        const flags = std.posix.O{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true };
-        const fd = try std.posix.open(self.path, flags, 0o644);
-        defer std.posix.close(fd);
-        _ = try std.posix.write(fd, line.items);
-        self.count += 1;
+        try self.file.append(line.items);
+        _ = @atomicRmw(usize, &self.count, .Add, 1, .monotonic);
     }
 };
 

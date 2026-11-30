@@ -52,6 +52,10 @@ pub const Config = struct {
     approval_mode: []const u8 = "off",
     approvals_path: []const u8 = ".weave/approved.json",
     audit_log_path: []const u8 = "audit.log",
+    /// 事故の履歴 (止まった・戻った・止めた理由)。weave history で読む
+    history_path: []const u8 = ".weave/history.jsonl",
+    /// 監査ログと履歴の上限サイズ。超えたら .1 .2 .3 に世代を回す (0 なら回さない)
+    log_max_bytes: u64 = 5 * 1024 * 1024,
     /// 待ち受けアドレス。既定はループバックのみ (外に開くのは --bind 0.0.0.0 で明示)
     bind: []const u8 = "127.0.0.1",
     /// Inspector (Dashboard WebSocket) のトークン。未設定なら起動時に生成して表示
@@ -114,6 +118,7 @@ pub const Config = struct {
         self.approval_mode = try allocator.dupe(u8, self.approval_mode);
         self.approvals_path = try allocator.dupe(u8, self.approvals_path);
         self.audit_log_path = try allocator.dupe(u8, self.audit_log_path);
+        self.history_path = try allocator.dupe(u8, self.history_path);
         self.bind = try allocator.dupe(u8, self.bind);
         self.introspection = try allocator.dupe(u8, self.introspection);
         self.dashboard_dist = try allocator.dupe(u8, self.dashboard_dist);
@@ -199,6 +204,13 @@ pub const Config = struct {
                 if (obj.get("audit_log_path")) |v| {
                     allocator.free(self.audit_log_path);
                     self.audit_log_path = try allocator.dupe(u8, v.string);
+                }
+                if (obj.get("history_path")) |v| {
+                    allocator.free(self.history_path);
+                    self.history_path = try allocator.dupe(u8, v.string);
+                }
+                if (obj.get("log_max_bytes")) |v| {
+                    if (v == .integer and v.integer >= 0) self.log_max_bytes = @intCast(v.integer);
                 }
                 if (obj.get("isolate_plugins")) |v| {
                     if (v == .array) for (v.array.items) |item| {
@@ -510,6 +522,11 @@ pub const Config = struct {
                 if (i >= args.len) return error.ArgumentMissing;
                 allocator.free(self.audit_log_path);
                 self.audit_log_path = try allocator.dupe(u8, args[i]);
+            } else if (std.mem.eql(u8, arg, "--history")) {
+                i += 1;
+                if (i >= args.len) return error.ArgumentMissing;
+                allocator.free(self.history_path);
+                self.history_path = try allocator.dupe(u8, args[i]);
             } else if (std.mem.eql(u8, arg, "--help")) {
                 printHelp();
                 std.process.exit(0);
@@ -581,6 +598,7 @@ pub const Config = struct {
         allocator.free(self.approval_mode);
         allocator.free(self.approvals_path);
         allocator.free(self.audit_log_path);
+        allocator.free(self.history_path);
         for (self.cell_budgets.items) |cb| allocator.free(cb.name);
         if (self.replay_path) |p| allocator.free(p);
         self.cell_budgets.deinit(allocator);
@@ -640,6 +658,7 @@ fn printHelp() void {
         \\  --approval-mode <m>  User approval of plugin permissions (weave add): off|warn|strict (default: off)
         \\  --approvals <path>   Approval record (default: .weave/approved.json)
         \\  --audit-log <path>   Security audit log (JSON Lines, default: audit.log)
+        \\  --history <path>     Incident history for `weave history` (default: .weave/history.jsonl)
         \\  --cell-budget <cell>=<eps>  Shared publish budget for a plugin cell (e.g. plugins.bots=50).
         \\                       Plugins join such a cell with "cell" in their manifest
         \\  --bind <addr>        Listen address for dashboard / node servers (default: 127.0.0.1)

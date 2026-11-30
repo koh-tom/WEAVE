@@ -260,9 +260,15 @@ pub fn main() !void {
     core.graph.bus = &core.bus;
 
     // 監査ログ: core.security.* をファイルに記録 (ACL違反/レート制限/署名不正の証跡)
-    var audit = @import("core/audit_log.zig").AuditLog.init(allocator, config.audit_log_path);
+    var audit = @import("core/audit_log.zig").AuditLog.initMax(allocator, config.audit_log_path, config.log_max_bytes);
     audit.subscribeBus(&core.bus) catch |err| log.warn("AuditLog: subscribe failed: {any}", .{err});
     log.info("Audit: security events -> {s}", .{config.audit_log_path});
+
+    // 事故の履歴: 止まった・戻った・止めた理由を残す (weave history で振り返る)
+    var history = @import("core/history.zig").HistoryLog.init(allocator, config.history_path, config.log_max_bytes);
+    // deinit しない: バスの配送は終了まで続くので、先に解放すると使用後解放になる (AuditLog と同じ)
+    history.subscribeBus(&core.bus) catch |err| log.warn("History: subscribe failed: {any}", .{err});
+    log.info("History: incidents -> {s}", .{config.history_path});
 
     host_api.global_bus = &core.bus;
     host_api.global_plugin_manager = &core.pm;
@@ -635,6 +641,9 @@ test {
     _ = @import("core/core.zig");
     _ = @import("core/rate_limiter.zig");
     _ = @import("core/audit_log.zig");
+    _ = @import("core/journal.zig");
+    _ = @import("core/history.zig");
+    _ = @import("cli_history.zig");
     _ = @import("security/signing.zig");
     _ = @import("security/approval.zig");
     _ = @import("common/config.zig");
