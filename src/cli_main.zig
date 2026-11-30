@@ -25,6 +25,7 @@ const signing = @import("security/signing.zig");
 const blast = @import("audit/blast.zig");
 const quick = @import("cli_quick.zig");
 const history = @import("cli_history.zig");
+const suggest_mod = @import("cli_suggest.zig");
 
 const Conn = struct { host: []const u8, port: u16, path: []const u8, token: ?[]const u8 };
 
@@ -56,6 +57,7 @@ fn usage() void {
         \\  weave demo [name] [args]                デモ台本を実行 (名前なしで一覧)
         \\  weave record <file>                     全イベントを JSONL に記録 (weave run --replay <file> で再生)
         \\  weave history [--since 10m] [--last N]  止まった・戻った・止めた理由を時系列で (配信の後の振り返り)
+        \\  weave suggest [--json]                  いまの状態と履歴から、次に打つコマンドを提案 (実行はしない)
         \\
         \\  共通: --url ws://127.0.0.1:3030/ws  --token <t> (または WEAVE_DASHBOARD_TOKEN)
         \\
@@ -152,6 +154,63 @@ fn cmdTopicEcho(allocator: std.mem.Allocator, args: []const []const u8) !void {
         try stdout.interface.print("{s}\n", .{f.payload});
         try stdout.interface.flush();
     }
+}
+
+/// `weave suggest` — いまの健康状態 (動いていれば) と履歴から、次に打つコマンドを提案する。実行はしない
+fn cmdSuggest(allocator: std.mem.Allocator, args: []const []const u8) !void {
+    var arena_inst = std.heap.ArenaAllocator.init(allocator);
+    defer arena_inst.deinit();
+    const a = arena_inst.allocator();
+    var rest: std.ArrayListUnmanaged([]const u8) = .{};
+    const c = try parseConn(a, args, &rest);
+    var as_json = false;
+    var hist_path: ?[]const u8 = null;
+    var i: usize = 0;
+    while (i < rest.items.len) : (i += 1) {
+        if (std.mem.eql(u8, rest.items[i], "--json")) {
+            as_json = true;
+        } else if (std.mem.eql(u8, rest.items[i], "--history") and i + 1 < rest.items.len) {
+            i += 1;
+            hist_path = rest.items[i];
+        } else return usage();
+    }
+
+    // 動いている WEAVE から、健康状態の最新値を 1 つもらう (保持されているので、つないだらすぐ届く)
+    var health: ?[]const u8 = null;
+    var overall: []const u8 = "unknown";
+    if (connect(a, c)) |s| {
+        defer s.close();
+        const tv = std.posix.timeval{ .sec = 2, .usec = 0 };
+        std.posix.setsockopt(s.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&tv)) catch {};
+        var tries: usize = 0;
+        while (tries < 200) : (tries += 1) {
+            const f = ws.readMessage(s, a, 16 << 20) catch break;
+            if (f.opcode != .text) continue;
+            const M = struct { topic: []const u8 = "", payload: std.json.Value = .null };
+            const m = std.json.parseFromSliceLeaky(M, a, f.payload, .{ .ignore_unknown_fields = true }) catch continue;
+            if (!std.mem.eql(u8, m.topic, "core.health.summary") or m.payload != .object) continue;
+            health = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(m.payload, .{})});
+            if (m.payload.object.get("overall")) |o| if (o == .string) {
+                overall = o.string;
+            };
+            break;
+        }
+    } else |_| {}
+
+    const hp = hist_path orelse history.configuredPath(a) orelse ".weave/history.jsonl";
+    const store = approval.Store.load(a, approval.DEFAULT_PATH) catch approval.Store{};
+    const list = try suggest_mod.suggest(a, .{
+        .health = health,
+        .history = try suggest_mod.readHistory(a, hp),
+        .now_ms = std.time.milliTimestamp(),
+        .approvals = &store,
+        .lock_advice = quick.obsLockAdvice(a),
+    });
+    var out_buf: [8192]u8 = undefined;
+    var out_w = std.fs.File.stdout().writer(&out_buf);
+    const out = &out_w.interface;
+    if (as_json) try suggest_mod.printJson(out, health != null, overall, list) else try suggest_mod.print(out, health != null, overall, list);
+    try out.flush();
 }
 
 /// 全イベントを JSONL に記録する。後で `weave run --replay <file>` で外部入力を再生できる。
@@ -787,6 +846,7 @@ fn realMain() !void {
     if (std.mem.eql(u8, cmd, "demo")) return cmdDemo(allocator, rest);
     if (std.mem.eql(u8, cmd, "record")) return cmdRecord(allocator, rest);
     if (std.mem.eql(u8, cmd, "history")) return history.cmdHistory(allocator, rest);
+    if (std.mem.eql(u8, cmd, "suggest")) return cmdSuggest(allocator, rest);
     if (std.mem.eql(u8, cmd, "topic") and rest.len >= 1) {
         if (std.mem.eql(u8, rest[0], "pub")) return cmdTopicPub(allocator, rest[1..]);
         if (std.mem.eql(u8, rest[0], "echo")) return cmdTopicEcho(allocator, rest[1..]);
