@@ -34,6 +34,7 @@ fn usage() void {
         \\
         \\  はじめに:
         \\  weave setup                             OBS の設定を読んでつながるか確かめる (配信者向け・最初に 1 回)
+        \\  weave setup --lock-obs | --unlock-obs  OBS のパスワードを WEAVE だけが知る値にする (ツールの直結をふさぐ) / 戻す
         \\  weave wrap add <name>                   いま使っている OBS 連携ツールを WEAVE の下に置く (接続先を変えるだけ)
         \\  weave dev <name>                        プラグインをビルドして起動し、保存するたびに作り直す (開発者向け)
         \\
@@ -240,6 +241,7 @@ fn cmdDoctor(allocator: std.mem.Allocator) !void {
     }
     const obs_up = !portFree(4455);
     _ = check(obs_up, "OBS WebSocket (127.0.0.1:4455) is listening", "start OBS with WebSocket enabled, or use --mock-obs / weave obs-sim");
+    if (quick.obsLockAdvice(allocator)) |msg| _ = check(false, "wrapped tools cannot bypass WEAVE (OBS password locked)", msg);
     const trust = std.fs.cwd().readFileAlloc(allocator, ".weave/trusted_keys", 1 << 20) catch null;
     _ = check(trust != null and std.mem.trim(u8, trust.?, " \n\r\t").len > 0, "trusted keys (.weave/trusted_keys)", "weave key generate .weave/devkey && cp .weave/devkey.pub .weave/trusted_keys (strict mode rejects everything otherwise)");
 

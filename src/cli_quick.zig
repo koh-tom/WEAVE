@@ -1,6 +1,8 @@
 //! すぐ使い始めるためのコマンド (weave CLI から呼ぶ)。
 //!
 //!   weave setup                  OBS の WebSocket 設定を読み取り、つながるか確かめて weave.json に書く (配信者向け)
+//!   weave setup --lock-obs       OBS の WebSocket パスワードを WEAVE だけが知るものに変える (ツールが 4455 に直結するのをふさぐ)
+//!   weave setup --unlock-obs     元のパスワードに戻す
 //!   weave wrap add <name>        既存ツールを WEAVE の下に置く (OBS の接続先を 4456 に変えるだけ)
 //!   weave wrap list / show / lock / remove
 //!   weave dev <name>             プラグインをビルドして起動し、保存するたびに作り直す (開発者向け)
@@ -339,7 +341,14 @@ fn probeObs(allocator: std.mem.Allocator, port: u16, password: ?[]const u8) !usi
 }
 
 pub fn cmdSetup(allocator: std.mem.Allocator, args: []const []const u8) !void {
-    _ = args;
+    var assume_yes = false;
+    for (args) |a| {
+        if (std.mem.eql(u8, a, "--yes") or std.mem.eql(u8, a, "-y")) assume_yes = true;
+    }
+    for (args) |a| {
+        if (std.mem.eql(u8, a, "--lock-obs")) return lockObs(allocator, assume_yes, true);
+        if (std.mem.eql(u8, a, "--unlock-obs")) return lockObs(allocator, assume_yes, false);
+    }
     var buf: [4096]u8 = undefined;
     var w = stdoutWriter(&buf);
     const out = &w.interface;
@@ -407,6 +416,145 @@ pub fn cmdSetup(allocator: std.mem.Allocator, args: []const []const u8) !void {
         \\
     , .{});
     try out.flush();
+}
+
+// ------------------------------------------------------------------ weave setup --lock-obs / --unlock-obs
+//
+// ラップした既存ツール (ObsGate の下) は、接続先を 4455 (OBS 本体) に戻せば WEAVE を素通りできる (脅威モデル T14)。
+// OBS の WebSocket パスワードを WEAVE だけが知る値に変え、ツールには 4456 とツールごとのパスワードだけを渡す。
+// 限界: OBS の設定ファイルは同じユーザーなら読めるので、設定ファイルを読みにいく悪意あるツールまでは防げない。
+//       防げるのは「前のパスワードのまま直接つなぐ」ツール (設定し直し忘れ・接続先を戻すだけの乗っ取り)。
+
+const LOCK_BACKUP = ".weave/obs-websocket.before-lock.json";
+
+/// OBS が WebSocket で応答しているか (動いている間に設定ファイルを書いても、OBS が終了時に上書きしてしまう)
+fn obsListening(port: u16) bool {
+    const addr = std.net.Address.parseIp("127.0.0.1", port) catch return false;
+    const s = std.net.tcpConnectToAddress(addr) catch return false;
+    s.close();
+    return true;
+}
+
+/// JSON のオブジェクトを、ほかのフィールドを残したまま書き換えて、一時ファイル → rename で書く
+fn writeJsonAtomic(allocator: std.mem.Allocator, path: []const u8, root: std.json.ObjectMap) !void {
+    const text = try std.fmt.allocPrint(allocator, "{f}\n", .{std.json.fmt(std.json.Value{ .object = root }, .{ .whitespace = .indent_2 })});
+    const tmp = try std.fmt.allocPrint(allocator, "{s}.weave-tmp", .{path});
+    try std.fs.cwd().writeFile(.{ .sub_path = tmp, .data = text });
+    try std.fs.cwd().rename(tmp, path);
+}
+
+fn readObject(allocator: std.mem.Allocator, path: []const u8) !std.json.ObjectMap {
+    const bytes = try std.fs.cwd().readFileAlloc(allocator, path, 1 << 20);
+    const v = try std.json.parseFromSliceLeaky(std.json.Value, allocator, bytes, .{});
+    if (v != .object) return error.InvalidConfig;
+    return v.object;
+}
+
+fn setWeavePassword(allocator: std.mem.Allocator, password: []const u8, locked: bool) !void {
+    var root = readObject(allocator, "weave.json") catch std.json.ObjectMap.init(allocator);
+    try root.put("obs_password", .{ .string = password });
+    try root.put("obs_locked", .{ .bool = locked });
+    try writeJsonAtomic(allocator, "weave.json", root);
+}
+
+/// weave doctor 用: ラップしたツールがあるのに OBS をロックしていなければ、直結できることを知らせる文を返す
+pub fn obsLockAdvice(allocator: std.mem.Allocator) ?[]const u8 {
+    var wrapped: usize = 0;
+    if (std.fs.cwd().openDir(WRAP_DIR, .{ .iterate = true })) |d| {
+        var dir = d;
+        defer dir.close();
+        var it = dir.iterate();
+        while (it.next() catch null) |e| {
+            if (e.kind == .file and std.mem.endsWith(u8, e.name, ".json")) wrapped += 1;
+        }
+    } else |_| {}
+    if (wrapped == 0) return null;
+    if (std.fs.cwd().access(LOCK_BACKUP, .{})) |_| return null else |_| {}
+    return std.fmt.allocPrint(allocator, "ラップしたツールが {d} 個ありますが、OBS (4455) のパスワードはツールも知っている値のままです。接続先を 4455 に戻せば WEAVE を素通りできます → OBS を閉じて weave setup --lock-obs", .{wrapped}) catch null;
+}
+
+fn lockObs(allocator: std.mem.Allocator, assume_yes: bool, lock: bool) !void {
+    var buf: [4096]u8 = undefined;
+    var w = stdoutWriter(&buf);
+    const out = &w.interface;
+    defer out.flush() catch {};
+
+    const cfg_path = obsConfigPath(allocator) orelse {
+        try out.print("OBS の設定の場所が分かりません (HOME が設定されていません)\n", .{});
+        out.flush() catch {};
+        std.process.exit(1);
+    };
+    var cfg = readObject(allocator, cfg_path) catch {
+        try out.print("OBS の WebSocket 設定が見つかりません ({s})。OBS を一度起動し、「ツール → WebSocket サーバー設定」を開いてから、OBS を閉じてやり直してください\n", .{cfg_path});
+        out.flush() catch {};
+        std.process.exit(1);
+    };
+    const port: u16 = if (cfg.get("server_port")) |v| (if (v == .integer) @intCast(v.integer) else 4455) else 4455;
+    if (obsListening(port)) {
+        try out.print("OBS が動いています (ポート {d})。OBS を閉じてからやり直してください (動いている間に変えると、OBS が終了するときに元に戻してしまいます)\n", .{port});
+        out.flush() catch {};
+        std.process.exit(1);
+    }
+
+    if (lock) {
+        if (std.fs.cwd().access(LOCK_BACKUP, .{})) |_| {
+            try out.print("もうロックしています。パスワードを作り直すなら、先に weave setup --unlock-obs で戻してください\n", .{});
+            out.flush() catch {};
+            std.process.exit(1);
+        } else |_| {}
+        try out.print(
+            \\OBS の WebSocket パスワードを、WEAVE だけが知る新しい値に変えます。
+            \\  - これ以降、OBS (4455) に直接つなげるのは WEAVE だけになります
+            \\  - いま OBS に直接つないでいるツールは、つながらなくなります。weave wrap add <名前> で 4456 につなぎ直してください
+            \\  - 元のパスワードは {s} に控えておき、weave setup --unlock-obs で戻せます
+            \\  - 限界: OBS の設定ファイルを読みにいくツールまでは防げません (同じユーザーなら読めるため)
+            \\
+        , .{LOCK_BACKUP});
+        if (!assume_yes and !try ask(out, "変えますか?")) {
+            try out.print("変えませんでした\n", .{});
+            return;
+        }
+        // 元の値を控える (認証の有無とパスワードだけ。ほかのフィールドは OBS の設定にそのまま残る)
+        var backup = std.json.ObjectMap.init(allocator);
+        try backup.put("auth_required", cfg.get("auth_required") orelse .{ .bool = false });
+        try backup.put("server_password", cfg.get("server_password") orelse .{ .string = "" });
+        try backup.put("config_path", .{ .string = cfg_path });
+        std.fs.cwd().makePath(".weave") catch {};
+        try writeJsonAtomic(allocator, LOCK_BACKUP, backup);
+
+        var raw: [24]u8 = undefined;
+        std.crypto.random.bytes(&raw);
+        var pw_buf: [32]u8 = undefined;
+        const pw = std.base64.url_safe_no_pad.Encoder.encode(&pw_buf, &raw);
+        try cfg.put("auth_required", .{ .bool = true });
+        try cfg.put("server_password", .{ .string = pw });
+        try writeJsonAtomic(allocator, cfg_path, cfg);
+        try setWeavePassword(allocator, pw, true);
+        try out.print(
+            \\[ok] OBS のパスワードを変えました ({s})。weave.json にも書きました (人に渡さないでください)
+            \\  次: OBS を起動 → weave up。ツールは weave wrap add <名前> で 4456 につなぎます
+            \\  元に戻す: OBS を閉じてから weave setup --unlock-obs
+            \\
+        , .{cfg_path});
+    } else {
+        const backup = readObject(allocator, LOCK_BACKUP) catch {
+            try out.print("ロックしていません ({s} がありません)\n", .{LOCK_BACKUP});
+            out.flush() catch {};
+            std.process.exit(1);
+        };
+        if (!assume_yes and !try ask(out, "OBS の WebSocket パスワードを、ロックする前の値に戻しますか?")) {
+            try out.print("戻しませんでした\n", .{});
+            return;
+        }
+        try cfg.put("auth_required", backup.get("auth_required") orelse .{ .bool = false });
+        try cfg.put("server_password", backup.get("server_password") orelse .{ .string = "" });
+        try writeJsonAtomic(allocator, cfg_path, cfg);
+        const old = if (backup.get("server_password")) |v| (if (v == .string) v.string else "") else "";
+        const auth = if (backup.get("auth_required")) |v| (v == .bool and v.bool) else false;
+        try setWeavePassword(allocator, if (auth) old else "", false);
+        std.fs.cwd().deleteFile(LOCK_BACKUP) catch {};
+        try out.print("[ok] OBS のパスワードをロックする前の値に戻しました。OBS を起動し直すと効きます\n", .{});
+    }
 }
 
 // ------------------------------------------------------------------ weave dev
