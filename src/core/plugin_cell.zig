@@ -371,8 +371,40 @@ pub const PluginCell = struct {
         return true;
     }
 
+    /// 子がどう終わったか (殺す前に、もう終わっていれば回収して確かめる)。seccomp に止められると SIGSYS で終わる
+    fn exitDescription(self: *PluginCell, buf: []u8) []const u8 {
+        const c = self.child orelse return "unknown";
+        // ソケットが閉じた直後はまだ終わりきっていないことがあるので、少しだけ待つ
+        var waited: u32 = 0;
+        while (waited < 200) : (waited += 5) {
+            const r = std.posix.waitpid(c.id, std.posix.W.NOHANG);
+            if (r.pid == c.id) {
+                self.child = null;
+                self.child_pid.store(0, .release);
+                const st = r.status;
+                if (std.posix.W.IFEXITED(st)) return std.fmt.bufPrint(buf, "exit code {d}", .{std.posix.W.EXITSTATUS(st)}) catch "exited";
+                if (std.posix.W.IFSIGNALED(st)) {
+                    const sig = std.posix.W.TERMSIG(st);
+                    const what: []const u8 = switch (sig) {
+                        std.posix.SIG.SYS => " (SIGSYS: seccomp の許可リストに無いシステムコール)",
+                        std.posix.SIG.SEGV => " (SIGSEGV)",
+                        std.posix.SIG.ABRT => " (SIGABRT)",
+                        std.posix.SIG.KILL => " (SIGKILL: メモリの上限など)",
+                        else => "",
+                    };
+                    return std.fmt.bufPrint(buf, "signal {d}{s}", .{ sig, what }) catch "signaled";
+                }
+                return "ended";
+            }
+            std.Thread.sleep(5 * std.time.ns_per_ms);
+        }
+        return "still running (the connection broke)";
+    }
+
     /// 子のプロセスが落ちた: 処理中のメッセージを隔離し、障害を知らせ、起動し直す (breaker 付き)
     fn onChildCrash(self: *PluginCell, msg: *const event_bus.EventMessage, fp: u64) void {
+        var why_buf: [128]u8 = undefined;
+        const why = if (self.running.load(.acquire)) self.exitDescription(&why_buf) else "stopping";
         self.dropChild(true);
         // 停止のために中断されたのなら障害ではない (隔離も再起動もしない)
         if (!self.running.load(.acquire)) return;
@@ -386,7 +418,7 @@ pub const PluginCell = struct {
         w2.print("{f}", .{std.json.fmt(.{ .node_id = self.meta.node_id, .topic = msg.topic, .fingerprint = fp, .exception = "cell process exited" }, .{})}) catch {};
         self.bus.publish("core.node.poison", w2.buffered(), .Transient, 0) catch {};
         if (self.bus.graph) |g| g.updateNodeStatus(self.meta.node_id, .restarting);
-        log.warn("PluginCell: '{s}' process exited while handling '{s}'; message quarantined, restarting the process", .{ self.name(), msg.topic });
+        log.warn("PluginCell: '{s}' process exited while handling '{s}' ({s}); message quarantined, restarting the process", .{ self.name(), msg.topic, why });
 
         const now = std.time.milliTimestamp();
         self.crash_times[self.crash_pos] = now;
