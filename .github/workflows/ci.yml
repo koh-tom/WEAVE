@@ -49,9 +49,6 @@ jobs:
 
       - name: Unit, EventBus and stress tests
         run: zig build test_all
-        env:
-          # 調査用 (#68): 子プロセスが seccomp に止められたら、そのシステムコールの番号を出す
-          WEAVE_CELL_SECCOMP_DEBUG: "1"
 
       # 最適化で挙動が変わる不具合 (例: SDK os_alloc の u32 折り返しで OOM テストが命令数上限に化けた) を拾う
       - name: Unit, EventBus and stress tests (ReleaseFast)
