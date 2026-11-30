@@ -230,6 +230,7 @@ Host API v1 (Wasm から呼べる関数): `os_api_publish` / `os_api_subscribe` 
 | `weave list` / `weave remove <name>` | 承認したプラグインと今の状態 / 承認の取り消し |
 | `weave history [--since 10m] [--last N] [--json]` | 事故の履歴: 止まった・そのせいで止まったもの・直し方・戻った (止まっていた時間)・止めた理由を時系列で。配信の後の振り返り用 |
 | `weave setup` | OBS の WebSocket 設定を読み、つながるか確かめて `weave.json` に書く |
+| `weave setup --lock-obs` / `--unlock-obs` | OBS の WebSocket パスワードを WEAVE だけが知る値に変え、ラップしたツールが 4455 に直結して WEAVE を素通りするのをふさぐ / 元に戻す (OBS を閉じて実行。OBS の設定ファイルを読みにいく悪意あるツールまでは防げない) |
 | `weave wrap add <name> [--allow A,B:target] [--rate N]` | 既存ツールを ObsGate (`:4456`) の下に置く。`--allow` なしなら学習モード |
 | `weave wrap list` / `show <name>` / `lock <name>` / `remove <name>` | ラップしたツールの一覧 / 接続先とパスワード / 学習した操作を宣言にする / やめる |
 | `weave init <name>` | プラグインのひな形 |
