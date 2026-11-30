@@ -128,25 +128,26 @@ pub const Core = struct {
 
     /// 利用者が `weave add` で承認した権限から増えていないかを確かめる。strict で未承認・増加なら error を返す。
     /// 署名の検証と同じく、読み込みに使うのと同じバイト列で判定する。
-    fn verifyApproval(self: *Core, wasm_path: []const u8, wasm_buffer: []const u8, manifest: []const u8) !void {
-        if (self.approval_mode == .off) return;
+    /// 利用者が承認のときに外した権限があれば、それを除いた manifest (self.allocator で確保) を返す。読み込みにはそちらを使う
+    fn verifyApproval(self: *Core, wasm_path: []const u8, wasm_buffer: []const u8, manifest: []const u8) !?[]u8 {
+        if (self.approval_mode == .off) return null;
         var arena_inst = std.heap.ArenaAllocator.init(self.allocator);
         defer arena_inst.deinit();
         const a = arena_inst.allocator();
 
-        const m = approval.parseManifest(a, manifest) catch return; // manifest の誤りは registerPlugin が報告する
+        const m = approval.parseManifest(a, manifest) catch return null; // manifest の誤りは registerPlugin が報告する
         const store = approval.Store.load(a, self.approvals_path) catch |err| {
             log.err("Approval: cannot read '{s}': {any}", .{ self.approvals_path, err });
             if (self.approval_mode == .strict) return error.ApprovalRequired;
-            return;
+            return null;
         };
         const digest = try approval.digestHex(a, wasm_buffer, manifest);
         const verdict = try approval.check(a, &store, m, digest);
         const added: approval.Added = switch (verdict) {
-            .approved => return,
+            .approved => return self.applyDenied(a, store.find(m.name).?, manifest),
             .updated => {
                 log.info("Approval: '{s}' code changed since approval, permissions did not grow — allowed", .{m.name});
-                return;
+                return self.applyDenied(a, store.find(m.name).?, manifest);
             },
             .not_approved => .{ .publish = &.{}, .subscribe = &.{}, .data_access = &.{} },
             .permissions_increased => |x| x,
@@ -171,6 +172,18 @@ pub const Core = struct {
             return error.ApprovalRequired;
         }
         log.warn("Approval: '{s}' — {s} [warn: ロードは継続します]", .{ m.name, detail.written() });
+        return null;
+    }
+
+    fn applyDenied(self: *Core, a: std.mem.Allocator, e: approval.Entry, manifest: []const u8) !?[]u8 {
+        if (approval.isEmpty(e.denied)) return null;
+        var list = std.io.Writer.Allocating.init(a);
+        for (e.denied.publish) |t| list.writer.print(" publish {s}", .{t}) catch {};
+        for (e.denied.subscribe) |t| list.writer.print(" subscribe {s}", .{t}) catch {};
+        for (e.denied.data_access) |t| list.writer.print(" data_access {s}", .{t}) catch {};
+        log.info("Approval: '{s}' — 利用者が外した権限を除いて読み込みます:{s}", .{ e.name, list.written() });
+        const stripped = try approval.stripDenied(a, manifest, e.denied);
+        return try self.allocator.dupe(u8, stripped);
     }
 
     /// ゲートウェイ (EventBus -> TransportManager) の ID。グラフには載せないタップ
@@ -240,10 +253,13 @@ pub const Core = struct {
         const manifest_bytes = try std.fs.cwd().readFileAlloc(self.allocator, manifest_path, 1024 * 1024);
         defer self.allocator.free(manifest_bytes);
         try self.verifyPluginSignature(wasm_path, wasm_buffer, manifest_bytes);
-        try self.verifyApproval(wasm_path, wasm_buffer, manifest_bytes);
+        const stripped = try self.verifyApproval(wasm_path, wasm_buffer, manifest_bytes);
+        defer if (stripped) |b| self.allocator.free(b);
+        // 利用者が外した権限があれば、それを除いた宣言で読み込む (署名と承認の判定は元のバイト列で済ませてある)
+        const effective = stripped orelse manifest_bytes;
 
         const PM = @import("plugin_manager.zig");
-        const parsed = try @import("manifest.zig").Manifest.parse(self.allocator, manifest_bytes);
+        const parsed = try @import("manifest.zig").Manifest.parse(self.allocator, effective);
         errdefer if (!meta_owns) parsed.deinit();
         const node_id = self.pm.next_node_id;
         self.pm.next_node_id += 1;
@@ -272,7 +288,7 @@ pub const Core = struct {
 
         var sock_buf: [std.fs.max_path_bytes]u8 = undefined;
         const sock = try std.fmt.bufPrint(&sock_buf, "{s}/plugin-{d}.sock", .{ socket_dir, node_id });
-        const pc = try PluginCell.create(self.allocator, &self.bus, meta, cell, manifest_bytes, cell_exe, sock);
+        const pc = try PluginCell.create(self.allocator, &self.bus, meta, cell, effective, cell_exe, sock);
         errdefer pc.destroy();
         if (!self.cgroups_tried) {
             self.cgroups_tried = true;
@@ -308,11 +324,14 @@ pub const Core = struct {
 
         // 署名検証 (トラストアンカー Stage 1)。strict では未署名/改ざんをここで拒否。
         try self.verifyPluginSignature(wasm_path, wasm_buffer, manifest_bytes);
-        try self.verifyApproval(wasm_path, wasm_buffer, manifest_bytes);
+        const stripped = try self.verifyApproval(wasm_path, wasm_buffer, manifest_bytes);
+        defer if (stripped) |b| self.allocator.free(b);
+        // 利用者が外した権限があれば、それを除いた宣言で読み込む (署名と承認の判定は元のバイト列で済ませてある)
+        const effective = stripped orelse manifest_bytes;
 
         // 資源上限はインスタンス化の前に必要なので先に読む (権限の検証は registerPlugin で行う)
         const limits = blk: {
-            const pre = @import("manifest.zig").Manifest.parse(self.allocator, manifest_bytes) catch break :blk @import("manifest.zig").Limits{};
+            const pre = @import("manifest.zig").Manifest.parse(self.allocator, effective) catch break :blk @import("manifest.zig").Limits{};
             defer pre.deinit();
             break :blk pre.value.limits;
         };
@@ -329,7 +348,7 @@ pub const Core = struct {
         const node_id = self.pm.next_node_id;
         try self.graph.registerNode(node_id, wasm_path, .wasm); // 仮名
 
-        const meta = try self.pm.registerPluginWithManifest(module, module_inst, wasm_path, manifest_path, manifest_bytes, wasm_buffer, &self.bus);
+        const meta = try self.pm.registerPluginWithManifest(module, module_inst, wasm_path, manifest_path, effective, wasm_buffer, &self.bus);
         pm_owns_buffer = true; // 以降 wasm_buffer は PluginManager が所有・解放する
 
         // 所属セル (プラグイン専用の executor) を割り当てる。以降の購読はこのセル宛てになる
@@ -627,9 +646,20 @@ test "Core: approval — unapproved and permission growth are rejected in strict
     try store.upsert(a, .{ .name = "p", .digest = try approval.digestHex(a, wasm, m1), .permissions = mv.permissions });
     try store.save(a, path);
 
-    try core.verifyApproval("p.wasm", wasm, m1);
-    try core.verifyApproval("p.wasm", "\x00asm\x01\x00\x00\x00\x00\x01\x00", m1); // コードだけ変わった
+    try std.testing.expectEqual(@as(?[]u8, null), try core.verifyApproval("p.wasm", wasm, m1));
+    try std.testing.expectEqual(@as(?[]u8, null), try core.verifyApproval("p.wasm", "\x00asm\x01\x00\x00\x00\x00\x01\x00", m1)); // コードだけ変わった
     try std.testing.expectError(error.ApprovalRequired, core.verifyApproval("p.wasm", wasm, m2));
     core.approval_mode = .warn;
-    try core.verifyApproval("p.wasm", wasm, m2);
+    try std.testing.expectEqual(@as(?[]u8, null), try core.verifyApproval("p.wasm", wasm, m2));
+
+    // 利用者が承認のときに外した権限は、読み込む manifest から除かれる (増えた判定は元の権限で行う)
+    core.approval_mode = .strict;
+    const mv2 = try approval.parseManifest(a, m2);
+    try store.upsert(a, .{ .name = "p", .digest = try approval.digestHex(a, wasm, m2), .permissions = mv2.permissions, .denied = .{ .publish = &.{"core.obs.request.StopStream"} } });
+    try store.save(a, path);
+    const stripped = (try core.verifyApproval("p.wasm", wasm, m2)).?;
+    defer allocator.free(stripped);
+    const sv = try approval.parseManifest(a, stripped);
+    try std.testing.expectEqual(@as(usize, 1), sv.permissions.publish.len);
+    try std.testing.expectEqualStrings("ext.p.out", sv.permissions.publish[0]);
 }

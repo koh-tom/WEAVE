@@ -7,6 +7,8 @@
 #   5. 権限が増えていないコードの更新 (wasm に custom section を足す) はそのまま通す
 #   6. weave list で承認したものと今の状態が見え、プラグインを指定しない weave run で承認したものが起動する。
 #      weave remove で取り消すと、もう起動しない
+#   7. 承認のときに一部の権限を外せる (--deny / 対話で番号)。外した権限は宣言にあっても使えず、拒否が監査ログに残る。
+#      ほかの権限は使える。外したことは記録に残り、承認し直しても外したまま。同じ番号で戻せる
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 BIN=$(pwd)/zig-out/bin
@@ -107,4 +109,38 @@ loaded removed && fail "a removed plugin was started"
 stop
 P=$P_SAVE
 echo "ok 6: weave list で状態が見え、指定なしの weave run で承認済みが起動し、weave remove で止まる"
+
+# 7. 権限を外して承認する: countdown から「配信画面の文字を変える」(SetInputSettings) を外す
+"$BIN/weave" add "$P" --approvals "$A" --deny core.obs.request.SetInputSettings --yes > "$DIR/add_deny.txt"
+grep -q "外した権限 1 件は、宣言にあっても使わせません" "$DIR/add_deny.txt" || fail "weave add --deny did not confirm"
+"$BIN/weave" add "$P" --approvals "$A" --deny core.obs.request.SetInputSettingz --yes > /dev/null 2> "$DIR/add_typo.txt" && fail "--deny with an undeclared name should fail"
+grep -q "宣言にありません" "$DIR/add_typo.txt" || fail "an undeclared --deny name was not explained"
+"$BIN/weave" list --approvals "$A" > "$DIR/list2.txt"
+grep -q "外している: ✕ core.obs.request.SetInputSettings" "$DIR/list2.txt" || fail "weave list does not show the removed permission"
+run denied
+loaded denied || fail "plugin approved with a removed permission was not loaded"
+grep -q "利用者が外した権限を除いて読み込みます: publish core.obs.request.SetInputSettings" "$DIR/denied.log" || fail "the removed permission was not applied at load"
+"$BIN/weave" topic pub ext.countdown.cmd '{"cmd":"start","seconds":1,"source":"Timer","final":"Go!"}' \
+  --url ws://127.0.0.1:3071/ws --token ap > /dev/null 2>&1
+for _ in $(seq 1 60); do grep -q '"topic":"core.security.acl_denied".*SetInputSettings' "$DIR/audit_denied.log" 2>/dev/null && break; sleep 0.05; done
+grep -q '"topic":"core.security.acl_denied".*SetInputSettings' "$DIR/audit_denied.log" || fail "using the removed permission was not denied/audited"
+grep -q "Go!" "$DIR/obs_denied.jsonl" && fail "a removed permission still reached OBS"
+stop
+# 何も指定せずに承認し直しても、外したまま
+"$BIN/weave" add "$P" --approvals "$A" --yes > /dev/null
+grep -q '"core.obs.request.SetInputSettings"' <(python3 -c "import json,sys; print(json.dumps([p['denied'] for p in json.load(open(sys.argv[1]))['plugins']]))" "$A") \
+  || fail "re-approving silently gave back the removed permission"
+# 対話: 同じ番号を選ぶと戻せる (番号は weave add の一覧に出る)
+N=$(echo n | "$BIN/weave" add "$P" --approvals "$A" --edit 2>/dev/null | grep "(外している)" | grep -o '^ *[0-9]*\.' | tr -dc 0-9 || true)
+[ -n "$N" ] || fail "the removed permission has no number in the list"
+printf '%s\ny\n' "$N" | "$BIN/weave" add "$P" --approvals "$A" --edit > "$DIR/add_undo.txt"
+"$BIN/weave" list --approvals "$A" > "$DIR/list3.txt"
+grep -q "外している" "$DIR/list3.txt" && fail "choosing the same number did not give the permission back"
+run restored
+"$BIN/weave" topic pub ext.countdown.cmd '{"cmd":"start","seconds":1,"source":"Timer","final":"Go!"}' \
+  --url ws://127.0.0.1:3071/ws --token ap > /dev/null 2>&1
+for _ in $(seq 1 60); do grep -q "Go!" "$DIR/obs_restored.jsonl" 2>/dev/null && break; sleep 0.05; done
+grep -q "Go!" "$DIR/obs_restored.jsonl" || fail "the permission given back does not work"
+stop
+echo "ok 7: 承認のときに権限を外せる (使うと拒否・監査)。承認し直しても外したまま、同じ番号で戻せる"
 echo "PASS"

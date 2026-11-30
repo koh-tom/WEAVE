@@ -10,6 +10,10 @@
 //!   - 承認されていない / 権限が増えた             → strict なら読み込まない。スマホアプリの権限と同じ考え方で、
 //!                                                   増えた分だけを見せて再承認を求める
 //! 権限の比較は文字列の完全一致で行う (パターンの包含で緩めない: 「増えたかもしれない」は増えたとみなす)。
+//!
+//! 利用者は承認するときに、一部の権限だけ外せる (denied)。外した権限は、宣言にあっても Core が manifest から
+//! 除いて読み込むので、実行時に使おうとすると拒否される (core.security.acl_denied)。信頼の根は認証局ではなく、
+//! 配信者がその場で「ここまでなら許す」と決めた記録にある。
 
 const std = @import("std");
 const signing = @import("signing.zig");
@@ -42,8 +46,59 @@ pub const Entry = struct {
     /// wasm + manifest の SHA-512 (signing.computeDigest) の 16 進
     digest: []const u8,
     permissions: Permissions,
+    /// 利用者が承認のときに外した権限 (permissions の一部)。読み込むときに manifest から除く
+    denied: Permissions = .{},
     approved_at: i64 = 0,
 };
+
+pub fn isEmpty(p: Permissions) bool {
+    return p.publish.len == 0 and p.subscribe.len == 0 and p.data_access.len == 0;
+}
+
+fn contains(list: []const []const u8, s: []const u8) bool {
+    for (list) |x| if (std.mem.eql(u8, x, s)) return true;
+    return false;
+}
+
+/// manifest の permissions から、外した権限 (完全一致) を除いたバイト列を返す。ほかのフィールドはそのまま残す
+pub fn stripDenied(arena: std.mem.Allocator, manifest: []const u8, denied: Permissions) ![]u8 {
+    var root = try std.json.parseFromSliceLeaky(std.json.Value, arena, manifest, .{});
+    if (root != .object) return error.InvalidManifest;
+    const perms = root.object.getPtr("permissions") orelse return arena.dupe(u8, manifest);
+    if (perms.* != .object) return error.InvalidManifest;
+    inline for (.{ "publish", "subscribe", "data_access" }) |field| {
+        if (perms.object.getPtr(field)) |arr| {
+            if (arr.* == .array) {
+                var kept = std.json.Array.init(arena);
+                for (arr.array.items) |item| {
+                    if (item == .string and contains(@field(denied, field), item.string)) continue;
+                    try kept.append(item);
+                }
+                arr.* = .{ .array = kept };
+            }
+        }
+    }
+    var out = std.ArrayListUnmanaged(u8){};
+    try out.writer(arena).print("{f}", .{std.json.fmt(root, .{})});
+    return out.toOwnedSlice(arena);
+}
+
+/// 「外す」と指定された文字列を、manifest のどの権限か振り分ける。宣言に無いものはエラー (打ち間違いで何も外れないのを防ぐ)
+pub fn resolveDenied(arena: std.mem.Allocator, perms: Permissions, wanted: []const []const u8) !Permissions {
+    var p = std.ArrayListUnmanaged([]const u8){};
+    var s = std.ArrayListUnmanaged([]const u8){};
+    var d = std.ArrayListUnmanaged([]const u8){};
+    for (wanted) |w| {
+        if (contains(perms.publish, w)) {
+            if (!contains(p.items, w)) try p.append(arena, w);
+        } else if (contains(perms.subscribe, w)) {
+            if (!contains(s.items, w)) try s.append(arena, w);
+        } else if (contains(perms.data_access, w)) {
+            if (!contains(d.items, w)) try d.append(arena, w);
+        } else return error.NotDeclared;
+    }
+    return .{ .publish = p.items, .subscribe = s.items, .data_access = d.items };
+}
 
 /// manifest から承認に要る部分だけを読む
 pub const ManifestView = struct {
@@ -260,6 +315,34 @@ test "Store: save → load keeps the approved permissions and digest" {
     // 記録がまだ無い = 何も承認していない
     const empty = try Store.load(a, try std.fmt.allocPrint(a, "{s}/none.json", .{dir}));
     try std.testing.expect(empty.find("x") == null);
+}
+
+test "stripDenied: removes only the denied permissions and keeps the rest of the manifest" {
+    var arena_inst = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_inst.deinit();
+    const a = arena_inst.allocator();
+    const m =
+        \\{"abi_version":1,"name":"subgoal","permissions":{"publish":["core.obs.request.SetInputSettings","core.obs.request.StopStream"],
+        \\ "subscribe":["ext.twitch.chat.message"],"data_access":["pii"]},"rate_limit_eps":30}
+    ;
+    const out = try stripDenied(a, m, .{ .publish = &.{"core.obs.request.StopStream"}, .data_access = &.{"pii"} });
+    const v = try parseManifest(a, out);
+    try std.testing.expectEqual(@as(usize, 1), v.permissions.publish.len);
+    try std.testing.expectEqualStrings("core.obs.request.SetInputSettings", v.permissions.publish[0]);
+    try std.testing.expectEqual(@as(usize, 1), v.permissions.subscribe.len);
+    try std.testing.expectEqual(@as(usize, 0), v.permissions.data_access.len);
+    try std.testing.expect(std.mem.indexOf(u8, out, "\"rate_limit_eps\":30") != null);
+}
+
+test "resolveDenied: sorts names into publish / subscribe / data_access and rejects undeclared ones" {
+    var arena_inst = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena_inst.deinit();
+    const a = arena_inst.allocator();
+    const perms = Permissions{ .publish = &.{"core.obs.request.StopStream"}, .subscribe = &.{"ext.twitch.chat.message"}, .data_access = &.{"pii"} };
+    const d = try resolveDenied(a, perms, &.{ "pii", "core.obs.request.StopStream" });
+    try std.testing.expectEqual(@as(usize, 1), d.publish.len);
+    try std.testing.expectEqual(@as(usize, 1), d.data_access.len);
+    try std.testing.expectError(error.NotDeclared, resolveDenied(a, perms, &.{"core.obs.request.StopStrem"}));
 }
 
 test "describe: strong permissions are called out" {
