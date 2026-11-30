@@ -105,6 +105,9 @@ jobs:
       - name: "E2E — weave setup --lock-obs: wrapped tools cannot reach OBS directly with the old password"
         run: ./tests/e2e/obs_lock.sh
 
+      - name: "E2E — weave suggest: next commands from the live state and the history (nothing is executed)"
+        run: ./tests/e2e/suggest.sh
+
       - name: E2E — egress cell as a separate process survives kill -9 (ADR-010 stage 1)
         run: ./tests/e2e/egress_isolation.sh
 

@@ -127,7 +127,7 @@ pub fn parseDuration(s: []const u8) ?i64 {
 }
 
 /// weave.json に history_path があればそれを使う
-fn configuredPath(allocator: std.mem.Allocator) ?[]const u8 {
+pub fn configuredPath(allocator: std.mem.Allocator) ?[]const u8 {
     const content = std.fs.cwd().readFileAlloc(allocator, "weave.json", 1 << 20) catch return null;
     const parsed = std.json.parseFromSliceLeaky(std.json.Value, allocator, content, .{}) catch return null;
     if (parsed != .object) return null;
