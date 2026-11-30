@@ -228,6 +228,7 @@ Host API v1 (Wasm から呼べる関数): `os_api_publish` / `os_api_subscribe` 
 | `weave add <plugin.wasm> [--yes]` | 権限を確かめて承認 (承認したものはプラグイン指定なしの `weave run` で起動) |
 | `weave add <plugin.wasm> --deny <権限>` / `--edit` | 一部の権限だけ外して承認 / 承認済みのものの外す権限を選び直す。外した権限は宣言にあっても使えない (使うと拒否して監査ログへ)。承認し直しても外したまま |
 | `weave list` / `weave remove <name>` | 承認したプラグインと今の状態 / 承認の取り消し |
+| `weave suggest [--json]` | いまの状態 (動いていれば) と履歴から、次に打つコマンドを理由つきで提案する。**実行はしない**。`--json` は AI などに渡す用 |
 | `weave history [--since 10m] [--last N] [--json]` | 事故の履歴: 止まった・そのせいで止まったもの・直し方・戻った (止まっていた時間)・止めた理由を時系列で。配信の後の振り返り用 |
 | `weave setup` | OBS の WebSocket 設定を読み、つながるか確かめて `weave.json` に書く |
 | `weave setup --lock-obs` / `--unlock-obs` | OBS の WebSocket パスワードを WEAVE だけが知る値に変え、ラップしたツールが 4455 に直結して WEAVE を素通りするのをふさぐ / 元に戻す (OBS を閉じて実行。OBS の設定ファイルを読みにいく悪意あるツールまでは防げない) |
