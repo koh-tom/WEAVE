@@ -47,6 +47,8 @@ fn usage() void {
         \\  weave node ls                           ノード一覧
         \\  weave doctor                            自己診断
         \\  weave add <plugin.wasm> [--yes]         権限を確かめて承認する (承認したものは weave run だけで起動)
+        \\    --deny <権限>                         その権限だけ外して承認する (宣言にあっても使わせない)
+        \\    --edit                                承認済みのプラグインの、外す権限を選び直す
         \\  weave list                              承認したプラグインと今の状態
         \\  weave remove <name>                     承認を取り消す
         \\  weave init <name> [--lang zig|as]      プラグインのひな形を作る (as = AssemblyScript)
@@ -458,10 +460,18 @@ fn cmdAdd(allocator: std.mem.Allocator, args: []const []const u8) !void {
     var assume_yes = false;
     var path: []const u8 = approval.DEFAULT_PATH;
     var trust_keys: []const u8 = ".weave/trusted_keys";
+    var deny_args = std.ArrayListUnmanaged([]const u8){};
+    var edit_mode = false;
     var i: usize = 0;
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--yes") or std.mem.eql(u8, args[i], "-y")) {
             assume_yes = true;
+        } else if (std.mem.eql(u8, args[i], "--edit")) {
+            edit_mode = true;
+        } else if (std.mem.eql(u8, args[i], "--deny") and i + 1 < args.len) {
+            i += 1;
+            var it = std.mem.splitScalar(u8, args[i], ',');
+            while (it.next()) |d| if (d.len > 0) try deny_args.append(allocator, std.mem.trim(u8, d, " "));
         } else if (std.mem.eql(u8, args[i], "--approvals") and i + 1 < args.len) {
             i += 1;
             path = args[i];
@@ -471,7 +481,7 @@ fn cmdAdd(allocator: std.mem.Allocator, args: []const []const u8) !void {
         } else wasm_path = args[i];
     }
     const wp = wasm_path orelse {
-        std.debug.print("usage: weave add <plugin.wasm> [--yes] [--approvals .weave/approved.json]\n", .{});
+        std.debug.print("usage: weave add <plugin.wasm> [--deny <権限>[,<権限>...]] [--edit] [--yes] [--approvals .weave/approved.json]\n", .{});
         std.process.exit(2);
     };
     if (!std.mem.endsWith(u8, wp, ".wasm")) {
@@ -499,8 +509,23 @@ fn cmdAdd(allocator: std.mem.Allocator, args: []const []const u8) !void {
     var out_w = std.fs.File.stdout().writer(&out_buf);
     const out = &out_w.interface;
 
-    if (verdict == .approved) {
-        try out.print("'{s}' は承認済みです (変更なし)\n", .{m.name});
+    // 前に外した権限は、宣言に残っている限り外したままにする (更新で黙って許すことにならないように)
+    var deny_names = std.ArrayListUnmanaged([]const u8){};
+    if (store.find(m.name)) |prev| {
+        inline for (.{ "publish", "subscribe", "data_access" }) |f| {
+            for (@field(prev.denied, f)) |t| if (declared(m.permissions, t)) try deny_names.append(allocator, t);
+        }
+    }
+    for (deny_args.items) |d| {
+        if (!declared(m.permissions, d)) {
+            std.debug.print("weave add: '{s}' は {s} の宣言にありません (外せるのは宣言されている権限だけです)\n", .{ d, m.name });
+            std.process.exit(2);
+        }
+        try deny_names.append(allocator, d);
+    }
+
+    if (verdict == .approved and deny_args.items.len == 0 and !edit_mode) {
+        try out.print("'{s}' は承認済みです (変更なし)。外す権限を変えるなら: weave add {s} --edit\n", .{ m.name, wp });
         return out.flush();
     }
 
@@ -509,12 +534,14 @@ fn cmdAdd(allocator: std.mem.Allocator, args: []const []const u8) !void {
         .not_approved => try out.print("  はじめて入れます。このプラグインができること:\n", .{}),
         .updated => try out.print("  コードが更新されました。権限は増えていません:\n", .{}),
         .permissions_increased => try out.print("  更新で権限が増えました。★ が新しく求められている権限です:\n", .{}),
-        .approved => unreachable,
+        .approved => try out.print("  承認済みです。外す権限を変えます:\n", .{}),
     }
     const added: ?approval.Added = if (verdict == .permissions_increased) verdict.permissions_increased else null;
-    try printPerms(out, "受け取る", m.permissions.subscribe, if (added) |a| a.subscribe else &.{}, approval.describeSubscribe);
-    try printPerms(out, "出す", m.permissions.publish, if (added) |a| a.publish else &.{}, approval.describePublish);
-    try printPerms(out, "触れるデータ", m.permissions.data_access, if (added) |a| a.data_access else &.{}, approval.describeDataAccess);
+    // 番号は「外す権限」を選ぶときに使う (受け取る → 出す → 触れるデータ の順)
+    var numbered = std.ArrayListUnmanaged([]const u8){};
+    try printPerms(out, "受け取る", m.permissions.subscribe, if (added) |a| a.subscribe else &.{}, deny_names.items, &numbered, allocator, approval.describeSubscribe);
+    try printPerms(out, "出す", m.permissions.publish, if (added) |a| a.publish else &.{}, deny_names.items, &numbered, allocator, approval.describePublish);
+    try printPerms(out, "触れるデータ", m.permissions.data_access, if (added) |a| a.data_access else &.{}, deny_names.items, &numbered, allocator, approval.describeDataAccess);
 
     // 影響範囲: 乗っ取られたとき最悪どこまで届くか (manifest の宣言だけから計算)
     var nodes = std.ArrayListUnmanaged(blast.Node){};
@@ -533,12 +560,44 @@ fn cmdAdd(allocator: std.mem.Allocator, args: []const []const u8) !void {
     try out.print("  署名: {s}\n\n", .{signatureStatus(allocator, wp, wasm, manifest, trust_keys)});
 
     if (!assume_yes) {
-        try out.print("承認しますか? [y/N] ", .{});
-        try out.flush();
+        // 1 つの質問で: y = 承認 / n (または Enter) = やめる / 番号 = その権限を外す (もう一度選ぶと戻す) → また聞く
         var in_buf: [256]u8 = undefined;
         var in_r = std.fs.File.stdin().reader(&in_buf);
-        const line = in_r.interface.takeDelimiterExclusive('\n') catch "";
-        const ans = std.mem.trim(u8, line, " \t\r");
+        var ans: []const u8 = "";
+        while (true) {
+            if (deny_names.items.len > 0) {
+                try out.print("  外す権限 (宣言にあっても使わせません):\n", .{});
+                for (deny_names.items) |t| try out.print("    ✕ {s}\n", .{t});
+            }
+            try out.print("承認しますか? [y/N]  (権限を外すなら番号。例: 3 または 2,3。もう一度選ぶと戻す) ", .{});
+            try out.flush();
+            // Inclusive: 区切りの改行まで読み進める (Exclusive だと改行が残り、次の読み取りが空になる)
+            var eof = false;
+            const line = in_r.interface.takeDelimiterInclusive('\n') catch blk: {
+                eof = true; // 改行なしで入力が終わった: 残りを最後の答えとして扱い、もう読まない
+                break :blk in_r.interface.buffered();
+            };
+            ans = std.mem.trim(u8, line, " \t\r\n");
+            if (ans.len == 0 or !std.ascii.isDigit(ans[0])) break;
+            if (eof) {
+                ans = "";
+                break;
+            }
+            var nums = std.mem.tokenizeAny(u8, ans, ", ");
+            while (nums.next()) |tok| {
+                const n = std.fmt.parseInt(usize, tok, 10) catch 0;
+                if (n == 0 or n > numbered.items.len) {
+                    try out.print("  {s} 番はありません\n", .{tok});
+                    continue;
+                }
+                const t = numbered.items[n - 1];
+                var found: ?usize = null;
+                for (deny_names.items, 0..) |x, k| if (std.mem.eql(u8, x, t)) {
+                    found = k;
+                };
+                if (found) |k| _ = deny_names.orderedRemove(k) else try deny_names.append(allocator, t);
+            }
+        }
         if (!(std.mem.eql(u8, ans, "y") or std.mem.eql(u8, ans, "Y") or std.mem.eql(u8, ans, "yes"))) {
             try out.print("承認しませんでした (記録は変えていません)\n", .{});
             try out.flush();
@@ -553,10 +612,13 @@ fn cmdAdd(allocator: std.mem.Allocator, args: []const []const u8) !void {
         .path = try allocator.dupe(u8, real),
         .digest = digest,
         .permissions = m.permissions,
+        .denied = try approval.resolveDenied(allocator, m.permissions, deny_names.items),
         .approved_at = std.time.timestamp(),
     });
     try store.save(allocator, path);
-    try out.print("承認しました → {s}\n  次からは weave run だけで起動します (一覧: weave list)\n", .{path});
+    try out.print("承認しました → {s}\n", .{path});
+    if (deny_names.items.len > 0) try out.print("  外した権限 {d} 件は、宣言にあっても使わせません (使おうとすると拒否して記録します)\n", .{deny_names.items.len});
+    try out.print("  次からは weave run だけで起動します (一覧: weave list)\n", .{});
     try out.flush();
 }
 
@@ -608,6 +670,12 @@ fn cmdList(allocator: std.mem.Allocator, args: []const []const u8) !void {
         }
         if (shown == 0) try out.print("注意が要る権限はありません", .{});
         if (others > 0) try out.print("  (ほか {d} 件)", .{others});
+        if (!approval.isEmpty(e.denied)) {
+            try out.print("\n    外している:", .{});
+            inline for (.{ "subscribe", "publish", "data_access" }) |f| {
+                for (@field(e.denied, f)) |t| try out.print(" ✕ {s}", .{t});
+            }
+        }
         try out.print("\n    {s}\n    状態: {s}\n", .{ e.path, try currentState(allocator, &store, e) });
     }
     try out.print("\nweave run (プラグインの指定なし) で、ファイルがあるものをすべて起動します\n", .{});
@@ -653,10 +721,22 @@ fn sinkLabel(node: []const u8) []const u8 {
     return node;
 }
 
-fn printPerms(out: *std.Io.Writer, label: []const u8, items: []const []const u8, added: []const []const u8, describe: fn ([]const u8) approval.Description) !void {
+fn declared(p: approval.Permissions, t: []const u8) bool {
+    inline for (.{ "publish", "subscribe", "data_access" }) |f| {
+        for (@field(p, f)) |x| if (std.mem.eql(u8, x, t)) return true;
+    }
+    return false;
+}
+
+fn printPerms(out: *std.Io.Writer, label: []const u8, items: []const []const u8, added: []const []const u8, denied: []const []const u8, numbered: *std.ArrayListUnmanaged([]const u8), allocator: std.mem.Allocator, describe: fn ([]const u8) approval.Description) !void {
     if (items.len == 0) return;
     try out.print("\n  [{s}]\n", .{label});
     for (items) |t| {
+        try numbered.append(allocator, t);
+        var is_denied = false;
+        for (denied) |x| {
+            if (std.mem.eql(u8, x, t)) is_denied = true;
+        }
         const d = describe(t);
         var is_new = false;
         for (added) |a| {
@@ -667,7 +747,7 @@ fn printPerms(out: *std.Io.Writer, label: []const u8, items: []const []const u8,
             .sensitive => "  (要注意)",
             .normal => "",
         };
-        try out.print("  {s} {s}{s}\n      {s}\n", .{ if (is_new) "★" else "-", d.text, mark, t });
+        try out.print("  {d:>2}. {s} {s}{s}{s}\n      {s}\n", .{ numbered.items.len, if (is_denied) "✕" else if (is_new) "★" else "-", d.text, mark, if (is_denied) "  (外している)" else "", t });
     }
 }
 

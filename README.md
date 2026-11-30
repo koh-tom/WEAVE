@@ -226,6 +226,7 @@ Host API v1 (Wasm から呼べる関数): `os_api_publish` / `os_api_subscribe` 
 | `weave node ls` | ノード一覧 (所属セル・状態) |
 | `weave doctor` | 環境の自己診断 |
 | `weave add <plugin.wasm> [--yes]` | 権限を確かめて承認 (承認したものはプラグイン指定なしの `weave run` で起動) |
+| `weave add <plugin.wasm> --deny <権限>` / `--edit` | 一部の権限だけ外して承認 / 承認済みのものの外す権限を選び直す。外した権限は宣言にあっても使えない (使うと拒否して監査ログへ)。承認し直しても外したまま |
 | `weave list` / `weave remove <name>` | 承認したプラグインと今の状態 / 承認の取り消し |
 | `weave history [--since 10m] [--last N] [--json]` | 事故の履歴: 止まった・そのせいで止まったもの・直し方・戻った (止まっていた時間)・止めた理由を時系列で。配信の後の振り返り用 |
 | `weave setup` | OBS の WebSocket 設定を読み、つながるか確かめて `weave.json` に書く |
