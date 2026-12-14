@@ -645,6 +645,8 @@ test {
     _ = @import("core/history.zig");
     _ = @import("cli_history.zig");
     _ = @import("cli_suggest.zig");
+    _ = @import("cli_plugin.zig");
+    _ = @import("cli_gui.zig");
     _ = @import("security/signing.zig");
     _ = @import("security/approval.zig");
     _ = @import("common/config.zig");

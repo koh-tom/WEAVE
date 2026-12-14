@@ -26,6 +26,11 @@ const blast = @import("audit/blast.zig");
 const quick = @import("cli_quick.zig");
 const history = @import("cli_history.zig");
 const suggest_mod = @import("cli_suggest.zig");
+const plugin = @import("cli_plugin.zig");
+const gui = @import("cli_gui.zig");
+const sinkLabel = plugin.sinkLabel;
+const declared = plugin.declared;
+const signatureStatus = plugin.signatureStatus;
 
 const Conn = struct { host: []const u8, port: u16, path: []const u8, token: ?[]const u8 };
 
@@ -57,6 +62,7 @@ fn usage() void {
         \\  weave demo [name] [args]                デモ台本を実行 (名前なしで一覧)
         \\  weave record <file>                     全イベントを JSONL に記録 (weave run --replay <file> で再生)
         \\  weave history [--since 10m] [--last N]  止まった・戻った・止めた理由を時系列で (配信の後の振り返り)
+        \\  weave gui [--port 3040] [--no-open]    コマンドなしで使う WEAVE パネルをブラウザで開く (起動・状態・承認・履歴)
         \\  weave suggest [--json]                  いまの状態と履歴から、次に打つコマンドを提案 (実行はしない)
         \\
         \\  共通: --url ws://127.0.0.1:3030/ws  --token <t> (または WEAVE_DASHBOARD_TOKEN)
@@ -180,20 +186,9 @@ fn cmdSuggest(allocator: std.mem.Allocator, args: []const []const u8) !void {
     var overall: []const u8 = "unknown";
     if (connect(a, c)) |s| {
         defer s.close();
-        const tv = std.posix.timeval{ .sec = 2, .usec = 0 };
-        std.posix.setsockopt(s.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&tv)) catch {};
-        var tries: usize = 0;
-        while (tries < 200) : (tries += 1) {
-            const f = ws.readMessage(s, a, 16 << 20) catch break;
-            if (f.opcode != .text) continue;
-            const M = struct { topic: []const u8 = "", payload: std.json.Value = .null };
-            const m = std.json.parseFromSliceLeaky(M, a, f.payload, .{ .ignore_unknown_fields = true }) catch continue;
-            if (!std.mem.eql(u8, m.topic, "core.health.summary") or m.payload != .object) continue;
-            health = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(m.payload, .{})});
-            if (m.payload.object.get("overall")) |o| if (o == .string) {
-                overall = o.string;
-            };
-            break;
+        if (suggest_mod.readHealth(a, s)) |h| {
+            health = h.json;
+            overall = h.overall;
         }
     } else |_| {}
 
@@ -211,6 +206,45 @@ fn cmdSuggest(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const out = &out_w.interface;
     if (as_json) try suggest_mod.printJson(out, health != null, overall, list) else try suggest_mod.print(out, health != null, overall, list);
     try out.flush();
+}
+
+/// `weave gui` — コマンドを打たずにポチポチで使う WEAVE パネル (ブラウザで開く)
+fn cmdGui(allocator: std.mem.Allocator, args: []const []const u8) !void {
+    var rest: std.ArrayListUnmanaged([]const u8) = .{};
+    var has_url = false;
+    for (args) |x| if (std.mem.eql(u8, x, "--url")) {
+        has_url = true;
+    };
+    const c = try parseConn(allocator, args, &rest);
+    var opts = gui.Options{ .core_host = c.host, .core_port = c.port, .core_path = c.path, .core_token = c.token };
+    // --url がなければ、weave.json の dashboard_port に合わせる
+    if (!has_url) if (std.fs.cwd().readFileAlloc(allocator, "weave.json", 1 << 20)) |bytes| {
+        const J = struct { dashboard_port: ?u16 = null };
+        if (std.json.parseFromSliceLeaky(J, allocator, bytes, .{ .ignore_unknown_fields = true })) |j| {
+            if (j.dashboard_port) |dp| opts.core_port = dp;
+        } else |_| {}
+    } else |_| {};
+    if (history.configuredPath(allocator)) |hp| opts.history_path = hp;
+    var i: usize = 0;
+    while (i < rest.items.len) : (i += 1) {
+        const x = rest.items[i];
+        if (std.mem.eql(u8, x, "--no-open")) {
+            opts.open_browser = false;
+        } else if (std.mem.eql(u8, x, "--port") and i + 1 < rest.items.len) {
+            i += 1;
+            opts.port = try std.fmt.parseInt(u16, rest.items[i], 10);
+        } else if (std.mem.eql(u8, x, "--approvals") and i + 1 < rest.items.len) {
+            i += 1;
+            opts.approvals_path = rest.items[i];
+        } else if (std.mem.eql(u8, x, "--history") and i + 1 < rest.items.len) {
+            i += 1;
+            opts.history_path = rest.items[i];
+        } else {
+            std.debug.print("usage: weave gui [--port 3040] [--no-open] [--url ws://127.0.0.1:3030/ws] [--token <t>]\n", .{});
+            std.process.exit(2);
+        }
+    }
+    return gui.run(std.heap.smp_allocator, opts);
 }
 
 /// 全イベントを JSONL に記録する。後で `weave run --replay <file>` で外部入力を再生できる。
@@ -776,19 +810,6 @@ fn cmdRemove(allocator: std.mem.Allocator, args: []const []const u8) !void {
     std.debug.print("'{s}' の承認を取り消しました。次の weave run からは起動しません\n", .{rest.items[0]});
 }
 
-fn sinkLabel(node: []const u8) []const u8 {
-    if (std.mem.eql(u8, node, "ObsEgress")) return "OBS (配信画面)";
-    if (std.mem.eql(u8, node, "TwitchAdapter")) return "Twitch (チャット)";
-    return node;
-}
-
-fn declared(p: approval.Permissions, t: []const u8) bool {
-    inline for (.{ "publish", "subscribe", "data_access" }) |f| {
-        for (@field(p, f)) |x| if (std.mem.eql(u8, x, t)) return true;
-    }
-    return false;
-}
-
 fn printPerms(out: *std.Io.Writer, label: []const u8, items: []const []const u8, added: []const []const u8, denied: []const []const u8, numbered: *std.ArrayListUnmanaged([]const u8), allocator: std.mem.Allocator, describe: fn ([]const u8) approval.Description) !void {
     if (items.len == 0) return;
     try out.print("\n  [{s}]\n", .{label});
@@ -810,15 +831,6 @@ fn printPerms(out: *std.Io.Writer, label: []const u8, items: []const []const u8,
         };
         try out.print("  {d:>2}. {s} {s}{s}{s}\n      {s}\n", .{ numbered.items.len, if (is_denied) "✕" else if (is_new) "★" else "-", d.text, mark, if (is_denied) "  (外している)" else "", t });
     }
-}
-
-fn signatureStatus(allocator: std.mem.Allocator, wasm_path: []const u8, wasm: []const u8, manifest: []const u8, trust_keys: []const u8) []const u8 {
-    const sig_path = std.fmt.allocPrint(allocator, "{s}.sig", .{wasm_path}) catch return "確認できません";
-    const sig_hex = std.fs.cwd().readFileAlloc(allocator, sig_path, 4096) catch return "なし (作者を確かめられません)";
-    const sig = signing.fromHex(64, std.mem.trim(u8, sig_hex, " \t\r\n")) orelse return "形式が不正です";
-    var store = signing.TrustStore.loadFile(allocator, trust_keys) catch return "あり (信頼する鍵が未設定のため作者は未確認)";
-    if (store.verifyAny(sig, wasm, manifest)) return "信頼している作者の署名 (wasm と manifest は改ざんされていない)";
-    return "検証できません (改ざん、または信頼していない作者)";
 }
 
 fn realMain() !void {
@@ -847,6 +859,7 @@ fn realMain() !void {
     if (std.mem.eql(u8, cmd, "record")) return cmdRecord(allocator, rest);
     if (std.mem.eql(u8, cmd, "history")) return history.cmdHistory(allocator, rest);
     if (std.mem.eql(u8, cmd, "suggest")) return cmdSuggest(allocator, rest);
+    if (std.mem.eql(u8, cmd, "gui")) return cmdGui(allocator, rest);
     if (std.mem.eql(u8, cmd, "topic") and rest.len >= 1) {
         if (std.mem.eql(u8, rest[0], "pub")) return cmdTopicPub(allocator, rest[1..]);
         if (std.mem.eql(u8, rest[0], "echo")) return cmdTopicEcho(allocator, rest[1..]);

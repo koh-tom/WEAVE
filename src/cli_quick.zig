@@ -473,35 +473,91 @@ pub fn obsLockAdvice(allocator: std.mem.Allocator) ?[]const u8 {
     return std.fmt.allocPrint(allocator, "ラップしたツールが {d} 個ありますが、OBS (4455) のパスワードはツールも知っている値のままです。接続先を 4455 に戻せば WEAVE を素通りできます → OBS を閉じて weave setup --lock-obs", .{wrapped}) catch null;
 }
 
+pub const LockPlan = struct {
+    cfg_path: []const u8,
+    cfg: std.json.ObjectMap,
+    /// アンロックのとき: ロックする前の値
+    backup: ?std.json.ObjectMap = null,
+};
+
+pub const LockCheck = union(enum) {
+    ok: LockPlan,
+    /// 変えない理由 (人に見せる文)
+    refused: []const u8,
+};
+
+/// ロック / アンロックできるかを確かめる (まだ何も変えない)。CLI とパネル (weave gui) で共有する
+pub fn checkObsLock(allocator: std.mem.Allocator, lock: bool) !LockCheck {
+    const cfg_path = obsConfigPath(allocator) orelse return .{ .refused = "OBS の設定の場所が分かりません (HOME が設定されていません)" };
+    const cfg = readObject(allocator, cfg_path) catch {
+        return .{ .refused = try std.fmt.allocPrint(allocator, "OBS の WebSocket 設定が見つかりません ({s})。OBS を一度起動し、「ツール → WebSocket サーバー設定」を開いてから、OBS を閉じてやり直してください", .{cfg_path}) };
+    };
+    const port: u16 = if (cfg.get("server_port")) |v| (if (v == .integer) @intCast(v.integer) else 4455) else 4455;
+    if (obsListening(port)) {
+        return .{ .refused = try std.fmt.allocPrint(allocator, "OBS が動いています (ポート {d})。OBS を閉じてからやり直してください (動いている間に変えると、OBS が終了するときに元に戻してしまいます)", .{port}) };
+    }
+    const locked = if (std.fs.cwd().access(LOCK_BACKUP, .{})) |_| true else |_| false;
+    if (lock) {
+        if (locked) return .{ .refused = "もうロックしています。パスワードを作り直すなら、先に weave setup --unlock-obs で戻してください" };
+        return .{ .ok = .{ .cfg_path = cfg_path, .cfg = cfg } };
+    }
+    const backup = readObject(allocator, LOCK_BACKUP) catch return .{ .refused = "ロックしていません (" ++ LOCK_BACKUP ++ " がありません)" };
+    return .{ .ok = .{ .cfg_path = cfg_path, .cfg = cfg, .backup = backup } };
+}
+
+/// いまロックしているか (元の値の控えがあるか)
+pub fn obsLocked() bool {
+    std.fs.cwd().access(LOCK_BACKUP, .{}) catch return false;
+    return true;
+}
+
+/// checkObsLock が ok を返した後に、実際に書き換える
+pub fn applyObsLock(allocator: std.mem.Allocator, plan: LockPlan, lock: bool) !void {
+    var cfg = plan.cfg;
+    if (lock) {
+        // 元の値を控える (認証の有無とパスワードだけ。ほかのフィールドは OBS の設定にそのまま残る)
+        var backup = std.json.ObjectMap.init(allocator);
+        try backup.put("auth_required", cfg.get("auth_required") orelse .{ .bool = false });
+        try backup.put("server_password", cfg.get("server_password") orelse .{ .string = "" });
+        try backup.put("config_path", .{ .string = plan.cfg_path });
+        std.fs.cwd().makePath(".weave") catch {};
+        try writeJsonAtomic(allocator, LOCK_BACKUP, backup);
+
+        var raw: [24]u8 = undefined;
+        std.crypto.random.bytes(&raw);
+        var pw_buf: [32]u8 = undefined;
+        const pw = std.base64.url_safe_no_pad.Encoder.encode(&pw_buf, &raw);
+        try cfg.put("auth_required", .{ .bool = true });
+        try cfg.put("server_password", .{ .string = pw });
+        try writeJsonAtomic(allocator, plan.cfg_path, cfg);
+        try setWeavePassword(allocator, pw, true);
+    } else {
+        const backup = plan.backup orelse return error.NotLocked;
+        try cfg.put("auth_required", backup.get("auth_required") orelse .{ .bool = false });
+        try cfg.put("server_password", backup.get("server_password") orelse .{ .string = "" });
+        try writeJsonAtomic(allocator, plan.cfg_path, cfg);
+        const old = if (backup.get("server_password")) |v| (if (v == .string) v.string else "") else "";
+        const auth = if (backup.get("auth_required")) |v| (v == .bool and v.bool) else false;
+        try setWeavePassword(allocator, if (auth) old else "", false);
+        std.fs.cwd().deleteFile(LOCK_BACKUP) catch {};
+    }
+}
+
 fn lockObs(allocator: std.mem.Allocator, assume_yes: bool, lock: bool) !void {
     var buf: [4096]u8 = undefined;
     var w = stdoutWriter(&buf);
     const out = &w.interface;
     defer out.flush() catch {};
 
-    const cfg_path = obsConfigPath(allocator) orelse {
-        try out.print("OBS の設定の場所が分かりません (HOME が設定されていません)\n", .{});
-        out.flush() catch {};
-        std.process.exit(1);
-    };
-    var cfg = readObject(allocator, cfg_path) catch {
-        try out.print("OBS の WebSocket 設定が見つかりません ({s})。OBS を一度起動し、「ツール → WebSocket サーバー設定」を開いてから、OBS を閉じてやり直してください\n", .{cfg_path});
-        out.flush() catch {};
-        std.process.exit(1);
-    };
-    const port: u16 = if (cfg.get("server_port")) |v| (if (v == .integer) @intCast(v.integer) else 4455) else 4455;
-    if (obsListening(port)) {
-        try out.print("OBS が動いています (ポート {d})。OBS を閉じてからやり直してください (動いている間に変えると、OBS が終了するときに元に戻してしまいます)\n", .{port});
-        out.flush() catch {};
-        std.process.exit(1);
-    }
-
-    if (lock) {
-        if (std.fs.cwd().access(LOCK_BACKUP, .{})) |_| {
-            try out.print("もうロックしています。パスワードを作り直すなら、先に weave setup --unlock-obs で戻してください\n", .{});
+    const plan = switch (try checkObsLock(allocator, lock)) {
+        .ok => |p| p,
+        .refused => |why| {
+            try out.print("{s}\n", .{why});
             out.flush() catch {};
             std.process.exit(1);
-        } else |_| {}
+        },
+    };
+    if (lock) {
         try out.print(
             \\OBS の WebSocket パスワードを、WEAVE だけが知る新しい値に変えます。
             \\  - これ以降、OBS (4455) に直接つなげるのは WEAVE だけになります
@@ -514,45 +570,19 @@ fn lockObs(allocator: std.mem.Allocator, assume_yes: bool, lock: bool) !void {
             try out.print("変えませんでした\n", .{});
             return;
         }
-        // 元の値を控える (認証の有無とパスワードだけ。ほかのフィールドは OBS の設定にそのまま残る)
-        var backup = std.json.ObjectMap.init(allocator);
-        try backup.put("auth_required", cfg.get("auth_required") orelse .{ .bool = false });
-        try backup.put("server_password", cfg.get("server_password") orelse .{ .string = "" });
-        try backup.put("config_path", .{ .string = cfg_path });
-        std.fs.cwd().makePath(".weave") catch {};
-        try writeJsonAtomic(allocator, LOCK_BACKUP, backup);
-
-        var raw: [24]u8 = undefined;
-        std.crypto.random.bytes(&raw);
-        var pw_buf: [32]u8 = undefined;
-        const pw = std.base64.url_safe_no_pad.Encoder.encode(&pw_buf, &raw);
-        try cfg.put("auth_required", .{ .bool = true });
-        try cfg.put("server_password", .{ .string = pw });
-        try writeJsonAtomic(allocator, cfg_path, cfg);
-        try setWeavePassword(allocator, pw, true);
+        try applyObsLock(allocator, plan, true);
         try out.print(
             \\[ok] OBS のパスワードを変えました ({s})。weave.json にも書きました (人に渡さないでください)
             \\  次: OBS を起動 → weave up。ツールは weave wrap add <名前> で 4456 につなぎます
             \\  元に戻す: OBS を閉じてから weave setup --unlock-obs
             \\
-        , .{cfg_path});
+        , .{plan.cfg_path});
     } else {
-        const backup = readObject(allocator, LOCK_BACKUP) catch {
-            try out.print("ロックしていません ({s} がありません)\n", .{LOCK_BACKUP});
-            out.flush() catch {};
-            std.process.exit(1);
-        };
         if (!assume_yes and !try ask(out, "OBS の WebSocket パスワードを、ロックする前の値に戻しますか?")) {
             try out.print("戻しませんでした\n", .{});
             return;
         }
-        try cfg.put("auth_required", backup.get("auth_required") orelse .{ .bool = false });
-        try cfg.put("server_password", backup.get("server_password") orelse .{ .string = "" });
-        try writeJsonAtomic(allocator, cfg_path, cfg);
-        const old = if (backup.get("server_password")) |v| (if (v == .string) v.string else "") else "";
-        const auth = if (backup.get("auth_required")) |v| (v == .bool and v.bool) else false;
-        try setWeavePassword(allocator, if (auth) old else "", false);
-        std.fs.cwd().deleteFile(LOCK_BACKUP) catch {};
+        try applyObsLock(allocator, plan, false);
         try out.print("[ok] OBS のパスワードをロックする前の値に戻しました。OBS を起動し直すと効きます\n", .{});
     }
 }
