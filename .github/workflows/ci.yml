@@ -144,6 +144,9 @@ jobs:
       - name: E2E — Streamlabs Socket API adapter (mock; Engine.IO v3 ping, token via env only)
         run: ./tests/e2e/streamlabs.sh
 
+      - name: "E2E — release: signed archive verifies with openssl; tampering is rejected; it runs on its own; reproducible"
+        run: ./tests/e2e/release.sh
+
       - name: Impact audit (security + failure radius)
         run: ./zig-out/bin/weave-audit
 
