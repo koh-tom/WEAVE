@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>WEAVE チャット</title>
+<style>
+  /* OBS のブラウザソースに貼る。背景は透明。下から積み、古いものは消す */
+  html, body { margin: 0; background: transparent; overflow: hidden; }
+  body { font: 600 24px/1.35 system-ui, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif; color: #fff; }
+  #list { position: fixed; left: 12px; right: 12px; bottom: 12px; display: flex; flex-direction: column; gap: 6px; }
+  .line { background: rgba(0, 0, 0, .55); padding: 4px 10px; word-break: break-word; white-space: pre-wrap; }
+  .user { color: #ffd34d; margin-right: .5em; }
+  .user::after { content: ":"; }
+</style>
+</head>
+<body>
+<div id="list"></div>
+<script>
+"use strict";
+// 視聴者の文字は textContent でだけ入れる (HTML として解釈しない)。
+// サーバの CSP で Trusted Types を必須にしているので、innerHTML などへの代入はブラウザが止める
+const params = new URLSearchParams(location.search);
+const token = params.get("token") || "";
+const max = Math.max(1, Math.min(50, parseInt(params.get("max") || "8", 10) || 8));
+const list = document.getElementById("list");
+history.replaceState(null, "", location.pathname); // トークンを URL から消す
+
+function add(m) {
+  const line = document.createElement("div");
+  line.className = "line";
+  const user = document.createElement("span");
+  user.className = "user";
+  user.textContent = String(m.user || "");
+  const text = document.createElement("span");
+  text.textContent = String(m.message || "");
+  line.append(user, text);
+  list.append(line);
+  while (list.children.length > max) list.firstElementChild.remove();
+}
+
+function connect() {
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?token=${encodeURIComponent(token)}`);
+  ws.onmessage = (ev) => {
+    let m;
+    try { m = JSON.parse(ev.data); } catch { return; }
+    if (m && m.kind === "chat") add(m);
+  };
+  ws.onclose = () => setTimeout(connect, 2000);
+}
+connect();
+</script>
+</body>
+</html>

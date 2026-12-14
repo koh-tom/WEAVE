@@ -315,7 +315,7 @@ pub fn main() !void {
     if (config.log_level == .debug) try core.tm.register(log_transport.asTransport());
 
     // トークン: 未設定なら起動時に生成して一度だけ表示する
-    var owned_tokens: [3]?[]u8 = .{ null, null, null };
+    var owned_tokens: [4]?[]u8 = .{ null, null, null, null };
     defer for (owned_tokens) |t| if (t) |x| allocator.free(x);
     const node_token = if (config.node_ws_token) |t| t else blk: {
         const hex = try randomToken(allocator);
@@ -333,6 +333,13 @@ pub fn main() !void {
     const observer_token = if (config.observer_token) |t| t else blk: {
         const hex = try randomToken(allocator);
         owned_tokens[2] = hex;
+        break :blk hex;
+    };
+
+    // チャットのオーバーレイ (/overlay)。これで繋いだ端末には、文字だけにしたチャットしか届かない
+    const overlay_token = if (config.overlay_token) |t| t else blk: {
+        const hex = try randomToken(allocator);
+        owned_tokens[3] = hex;
         break :blk hex;
     };
 
@@ -356,10 +363,13 @@ pub fn main() !void {
         .allow_loopback_without_token = config.weave_env == .development,
         .simulator = config.weave_env == .development,
         .observer_token = observer_token,
+        .overlay_token = overlay_token,
     });
     try dashboard.start();
     std.debug.print("\x1b[36;1m[INSPECTOR]\x1b[0m http://{s}:{d}/?token={s}\n", .{ if (std.mem.eql(u8, config.bind, "0.0.0.0")) "localhost" else config.bind, config.dashboard_port, dash_token });
     std.debug.print("\x1b[36;1m[STATUS]\x1b[0m    http://{s}:{d}/status?token={s}  (観測専用: 稼働状態だけ。スマホから見るには --bind 0.0.0.0 と PC の IP で)\n", .{ if (std.mem.eql(u8, config.bind, "0.0.0.0")) "localhost" else config.bind, config.dashboard_port, observer_token });
+
+    std.debug.print("\x1b[36;1m[OVERLAY]\x1b[0m   http://{s}:{d}/overlay?token={s}  (チャットのオーバーレイ: OBS のブラウザソースに貼る。文字だけを表示し、HTML として解釈しない)\n", .{ if (std.mem.eql(u8, config.bind, "0.0.0.0")) "localhost" else config.bind, config.dashboard_port, overlay_token });
 
     // 4b. OBS への送信ノード。プラグインより先にバスにつなぐ (attach)。
     //     プラグインが起動時 (on_init) に出す OBS への指示 (サブ目標やスコアの初期表示など) を

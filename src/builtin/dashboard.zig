@@ -14,6 +14,9 @@
 //! - introspection レベルに応じて、PII を含みうる payload を隠す
 //! - 観測専用トークン (/status) で繋いだ端末には core.health.* だけを送り、publish は受け付けない。
 //!   会場を動き回るスタッフのスマホなどに渡しても、チャット本文やトポロジは漏れない
+//! - オーバーレイ用トークン (/overlay) で繋いだ端末には、チャットを「名前と本文の文字だけ」にして送る。
+//!   OBS のブラウザソースに貼る表示。視聴者の文字は HTML として解釈させない (チャット 1 行で配信 PC 上の
+//!   コードが動いた 2026 年の実例は、チャットを HTML のまま描画するオーバーレイが入口だった)
 
 const std = @import("std");
 const event_bus = @import("../core/event_bus.zig");
@@ -31,6 +34,8 @@ pub const Options = struct {
     token: []const u8,
     /// 観測専用のトークン。これで繋いだ端末には稼働状態 (core.health.*) しか届かない
     observer_token: ?[]const u8 = null,
+    /// チャットのオーバーレイ用のトークン。これで繋いだ端末には、文字だけにしたチャットしか届かない
+    overlay_token: ?[]const u8 = null,
     /// ループバックからの接続はトークンを省略してよいか (development の利便性)
     allow_loopback_without_token: bool = true,
     /// チャットシミュレータ (ext.* への publish) を許可するか
@@ -39,8 +44,52 @@ pub const Options = struct {
     publish_rate_eps: f64 = 200,
 };
 
-/// 接続の権限。full = Inspector (全イベント・publish 可)、observer = 稼働状態だけ (publish 不可)
-pub const Role = enum { full, observer };
+/// 接続の権限。full = Inspector (全イベント・publish 可)、observer = 稼働状態だけ (publish 不可)、
+/// overlay = 文字だけにしたチャットだけ (publish 不可)
+pub const Role = enum { full, observer, overlay };
+
+/// オーバーレイに送るトピック (各配信サービスのチャット)
+pub fn overlayMayReceive(topic: []const u8) bool {
+    return pattern.isMatch("ext.*.chat.message", topic);
+}
+
+pub const OVERLAY_MAX_USER = 40;
+pub const OVERLAY_MAX_MESSAGE = 200;
+
+/// 文字列を、表示してよい文字だけにする: 制御文字 (改行・タブ・ESC・双方向制御など) を除き、文字数を切る。
+/// 不正な UTF-8 なら null。HTML の特別な文字 (< > & " ') はそのまま残す (表示側は文字として出すだけで、解釈しない)
+pub fn plainText(a: std.mem.Allocator, in: []const u8, max_chars: usize) !?[]u8 {
+    if (!std.unicode.utf8ValidateSlice(in)) return null;
+    var out = std.ArrayListUnmanaged(u8){};
+    var it = std.unicode.Utf8View.initUnchecked(in).iterator();
+    var n: usize = 0;
+    while (it.nextCodepointSlice()) |cs| {
+        const cp = std.unicode.utf8Decode(cs) catch continue;
+        const control = cp < 0x20 or cp == 0x7f or (cp >= 0x80 and cp < 0xa0) or
+            (cp >= 0x200b and cp <= 0x200f) or (cp >= 0x202a and cp <= 0x202e) or (cp >= 0x2066 and cp <= 0x2069) or cp == 0xfeff;
+        if (control) continue;
+        if (n == max_chars) {
+            try out.appendSlice(a, "…");
+            break;
+        }
+        try out.appendSlice(a, cs);
+        n += 1;
+    }
+    return try out.toOwnedSlice(a);
+}
+
+/// チャットのイベントを、オーバーレイに送る形 (サービス名・名前・本文の文字だけ) にする。送らないものは null
+pub fn overlayFrame(a: std.mem.Allocator, topic: []const u8, payload: []const u8) !?[]u8 {
+    const P = struct { user: []const u8 = "", message: []const u8 = "" };
+    const p = std.json.parseFromSliceLeaky(P, a, payload, .{ .ignore_unknown_fields = true }) catch return null;
+    const user = (try plainText(a, p.user, OVERLAY_MAX_USER)) orelse return null;
+    const message = (try plainText(a, p.message, OVERLAY_MAX_MESSAGE)) orelse return null;
+    if (std.mem.trim(u8, message, " ").len == 0) return null;
+    var parts = std.mem.splitScalar(u8, topic, '.');
+    _ = parts.next();
+    const service = parts.next() orelse "";
+    return try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(.{ .topic = "overlay.chat", .kind = "chat", .service = service, .user = user, .message = message }, .{})});
+}
 
 /// 観測専用の端末に送ってよいトピック
 pub fn observerMayReceive(topic: []const u8) bool {
@@ -61,6 +110,7 @@ pub const DashboardNode = struct {
     opts: Options,
     token: []u8,
     observer_token: ?[]u8,
+    overlay_token: ?[]u8,
     dist_dir: []u8,
     bind: []u8,
 
@@ -88,6 +138,7 @@ pub const DashboardNode = struct {
             .opts = opts,
             .token = try allocator.dupe(u8, opts.token),
             .observer_token = if (opts.observer_token) |t| try allocator.dupe(u8, t) else null,
+            .overlay_token = if (opts.overlay_token) |t| try allocator.dupe(u8, t) else null,
             .dist_dir = try allocator.dupe(u8, opts.dist_dir),
             .bind = try allocator.dupe(u8, opts.bind),
             .rate = RateLimiter.init(opts.publish_rate_eps),
@@ -138,6 +189,7 @@ pub const DashboardNode = struct {
         self.clients_mutex.unlock();
         self.allocator.free(self.token);
         if (self.observer_token) |t| self.allocator.free(t);
+        if (self.overlay_token) |t| self.allocator.free(t);
         self.allocator.free(self.dist_dir);
         self.allocator.free(self.bind);
         self.allocator.destroy(self);
@@ -178,10 +230,25 @@ pub const DashboardNode = struct {
         };
         if (req.upgrade_websocket and std.mem.eql(u8, req.path, "/ws")) {
             self.handleWebSocket(conn, req);
+        } else if (std.mem.eql(u8, req.path, "/overlay") and std.mem.eql(u8, req.method, "GET")) {
+            serveOverlay(conn.stream) catch {};
+            conn.stream.close();
         } else {
             self.serveStatic(conn.stream, req) catch {};
             conn.stream.close();
         }
+    }
+
+    /// チャットのオーバーレイ (バイナリに埋め込み。dashboard/dist のビルドは要らない)。
+    /// CSP でほかからの読み込みを止め、Trusted Types で innerHTML などへの代入そのものを禁じる
+    fn serveOverlay(stream: std.net.Stream) !void {
+        const html = @embedFile("../gui/overlay.html");
+        var hbuf: [768]u8 = undefined;
+        const h = try std.fmt.bufPrint(&hbuf, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n" ++
+            "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'\r\n" ++
+            "Connection: close\r\n\r\n", .{html.len});
+        try stream.writeAll(h);
+        try stream.writeAll(html);
     }
 
     // ------------------------------------------------------------------
@@ -261,6 +328,7 @@ pub const DashboardNode = struct {
         if (presented) |t| {
             if (ws.constantTimeEql(t, self.token)) return .full;
             if (self.observer_token) |o| if (ws.constantTimeEql(t, o)) return .observer;
+            if (self.overlay_token) |o| if (ws.constantTimeEql(t, o)) return .overlay;
             return null;
         }
         return if (self.opts.allow_loopback_without_token and loopback) .full else null;
@@ -300,7 +368,10 @@ pub const DashboardNode = struct {
             return;
         };
         self.clients_mutex.unlock();
-        if (role == .observer) {
+        if (role == .overlay) {
+            // オーバーレイ: 過去のイベントもトポロジも送らない。これから来るチャットだけ
+            log.info("Dashboard: chat overlay connected from {f}", .{conn.address});
+        } else if (role == .observer) {
             log.info("Dashboard: status viewer (read-only) connected from {f}", .{conn.address});
             // 観測専用: トポロジは送らず、保持されている稼働状態だけを渡す
             self.sendRetainedFiltered(client, observerMayReceive);
@@ -317,9 +388,9 @@ pub const DashboardNode = struct {
             const frame = ws.readMessage(conn.stream, self.allocator, 64 * 1024) catch break;
             defer self.allocator.free(frame.payload);
             switch (frame.opcode) {
-                .text => if (role == .observer) {
-                    // 観測専用の端末からの publish は受け付けない (記録は接続ごとに 1 回)
-                    if (!denied_once) self.emitSecurity("acl_denied", "status viewer cannot publish");
+                .text => if (role != .full) {
+                    // 観測専用・オーバーレイの端末からの publish は受け付けない (記録は接続ごとに 1 回)
+                    if (!denied_once) self.emitSecurity("acl_denied", if (role == .overlay) "overlay cannot publish" else "status viewer cannot publish");
                     denied_once = true;
                 } else self.handleInspectorMessage(frame.payload),
                 .ping => {
@@ -462,12 +533,27 @@ pub const DashboardNode = struct {
     fn onBusMessage(ctx: ?*anyopaque, msg: *const event_bus.EventMessage) void {
         const self: *DashboardNode = @ptrCast(@alignCast(ctx orelse return));
         const for_observers = observerMayReceive(msg.topic);
+        const for_overlay = overlayMayReceive(msg.topic);
         self.clients_mutex.lock();
         var any_wants = false;
-        for (self.clients.items) |c| {
-            if (c.role == .full or for_observers) any_wants = true;
-        }
+        var any_overlay = false;
+        for (self.clients.items) |c| switch (c.role) {
+            .full => any_wants = true,
+            .observer => if (for_observers) {
+                any_wants = true;
+            },
+            .overlay => if (for_overlay) {
+                any_overlay = true;
+            },
+        };
         self.clients_mutex.unlock();
+
+        // オーバーレイには、観測レベルに関係なく、文字だけにしたチャットを送る (配信に映すためのもの)
+        if (any_overlay) {
+            var arena = std.heap.ArenaAllocator.init(self.allocator);
+            defer arena.deinit();
+            if (overlayFrame(arena.allocator(), msg.topic, msg.payload) catch null) |frame| self.sendTo(.overlay, frame);
+        }
         if (!any_wants) return;
 
         const level: event_bus.IntrospectionLevel = @enumFromInt(self.bus.introspection_level.load(.monotonic));
@@ -494,6 +580,7 @@ pub const DashboardNode = struct {
         defer self.clients_mutex.unlock();
         for (self.clients.items) |c| {
             if (!c.alive.load(.acquire)) continue;
+            if (c.role == .overlay) continue;
             if (c.role == .observer and !for_observers) continue;
             c.send_mutex.lock();
             ws.writeFrame(c.stream, .text, out.items, false) catch {
@@ -503,7 +590,67 @@ pub const DashboardNode = struct {
             c.send_mutex.unlock();
         }
     }
+
+    fn sendTo(self: *DashboardNode, role: Role, frame: []const u8) void {
+        self.clients_mutex.lock();
+        defer self.clients_mutex.unlock();
+        for (self.clients.items) |c| {
+            if (!c.alive.load(.acquire) or c.role != role) continue;
+            c.send_mutex.lock();
+            ws.writeFrame(c.stream, .text, frame, false) catch {
+                c.alive.store(false, .release);
+                std.posix.shutdown(c.stream.handle, .both) catch {};
+            };
+            c.send_mutex.unlock();
+        }
+    }
 };
+
+test "overlay: chat becomes plain text (control chars removed, length capped), other topics are not sent" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expect(overlayMayReceive("ext.twitch.chat.message"));
+    try std.testing.expect(overlayMayReceive("ext.youtube.chat.message"));
+    try std.testing.expect(!overlayMayReceive("core.health.summary"));
+    try std.testing.expect(!overlayMayReceive("ext.score.update"));
+
+    // HTML の特別な文字は残す (表示側が文字として出す)。JSON としては正しく逃がされる
+    const f = (try overlayFrame(a, "ext.twitch.chat.message", "{\"user\":\"x\",\"message\":\"<img src=x onerror=alert(1)>\"}")).?;
+    const V = struct { kind: []const u8, service: []const u8, user: []const u8, message: []const u8 };
+    const v = try std.json.parseFromSliceLeaky(V, a, f, .{ .ignore_unknown_fields = true });
+    try std.testing.expectEqualStrings("twitch", v.service);
+    try std.testing.expectEqualStrings("<img src=x onerror=alert(1)>", v.message);
+
+    // 制御文字 (改行・ESC・右から左への上書き) は消す
+    const g = (try overlayFrame(a, "ext.youtube.chat.message", "{\"user\":\"a\\u202Eb\",\"message\":\"hi\\n\\u001b[31mthere\"}")).?;
+    const w = try std.json.parseFromSliceLeaky(V, a, g, .{ .ignore_unknown_fields = true });
+    try std.testing.expectEqualStrings("ab", w.user);
+    try std.testing.expectEqualStrings("hi[31mthere", w.message);
+
+    // 長すぎる本文は切る (文字数で数える)
+    const long = try a.alloc(u8, 3 * 500);
+    for (0..500) |i| @memcpy(long[i * 3 .. i * 3 + 3], "あ");
+    const lp = try std.fmt.allocPrint(a, "{f}", .{std.json.fmt(.{ .user = "u", .message = long }, .{})});
+    const h = try std.json.parseFromSliceLeaky(V, a, (try overlayFrame(a, "ext.twitch.chat.message", lp)).?, .{ .ignore_unknown_fields = true });
+    try std.testing.expectEqual(@as(usize, OVERLAY_MAX_MESSAGE + 1), try std.unicode.utf8CountCodepoints(h.message));
+
+    // 不正な UTF-8・空の本文・JSON でないものは送らない
+    try std.testing.expect((try overlayFrame(a, "ext.twitch.chat.message", "{\"user\":\"u\",\"message\":\"\\u0007\"}")) == null);
+    try std.testing.expect((try overlayFrame(a, "ext.twitch.chat.message", "not json")) == null);
+    try std.testing.expect((try plainText(a, "\xff\xfe", 10)) == null);
+}
+
+test "overlay token: overlay role" {
+    const a = std.testing.allocator;
+    var bus = try event_bus.EventBus.init(a, 8);
+    defer bus.deinit();
+    bus.verbose = false;
+    var d = try DashboardNode.init(a, &bus, 10, .{ .token = "full-token", .observer_token = "view-token", .overlay_token = "chat-token", .port = 0 });
+    defer d.deinit();
+    try std.testing.expectEqual(@as(?Role, .overlay), d.roleFor("chat-token", false));
+    try std.testing.expectEqual(@as(?Role, .observer), d.roleFor("view-token", false));
+}
 
 test "sanitizePath rejects traversal" {
     var buf: [256]u8 = undefined;

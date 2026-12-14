@@ -63,6 +63,8 @@ pub const Config = struct {
     /// 観測専用のトークン (/status)。これで繋いだ端末には稼働状態 (core.health.*) しか届かず、publish もできない。
     /// 未設定なら起動時に生成して表示
     observer_token: ?[]const u8 = null,
+    /// チャットのオーバーレイ (/overlay) 用。これで繋いだ端末には、文字だけにしたチャットしか届かない
+    overlay_token: ?[]const u8 = null,
     /// 「本来いるはずのノード」の manifest (--expect <manifest.json> / weave.json の "expect")。
     /// 起動していなければ「起動していない」と判定し、それに依存して止まる機能を core.health.summary に出す
     expect: std.ArrayListUnmanaged([]const u8) = .{},
@@ -242,6 +244,10 @@ pub const Config = struct {
                     if (self.observer_token) |t| allocator.free(t);
                     self.observer_token = try allocator.dupe(u8, v.string);
                 }
+                if (obj.get("overlay_token")) |v| {
+                    if (self.overlay_token) |t| allocator.free(t);
+                    self.overlay_token = try allocator.dupe(u8, v.string);
+                }
                 if (obj.get("expect")) |v| {
                     if (v == .array) for (v.array.items) |item| {
                         if (item == .string) try self.expect.append(allocator, try allocator.dupe(u8, item.string));
@@ -280,6 +286,11 @@ pub const Config = struct {
         if (std.process.getEnvVarOwned(allocator, "WEAVE_OBSERVER_TOKEN")) |val| {
             if (self.observer_token) |t| allocator.free(t);
             self.observer_token = val;
+        } else |_| {}
+
+        if (std.process.getEnvVarOwned(allocator, "WEAVE_OVERLAY_TOKEN")) |val| {
+            if (self.overlay_token) |t| allocator.free(t);
+            self.overlay_token = val;
         } else |_| {}
 
         if (std.process.getEnvVarOwned(allocator, "STREAMELEMENTS_JWT")) |val| {
@@ -367,6 +378,11 @@ pub const Config = struct {
                 if (i >= args.len) return error.ArgumentMissing;
                 if (self.observer_token) |t| allocator.free(t);
                 self.observer_token = try allocator.dupe(u8, args[i]);
+            } else if (std.mem.eql(u8, arg, "--overlay-token")) {
+                i += 1;
+                if (i >= args.len) return error.ArgumentMissing;
+                if (self.overlay_token) |t| allocator.free(t);
+                self.overlay_token = try allocator.dupe(u8, args[i]);
             } else if (std.mem.eql(u8, arg, "--expect")) {
                 i += 1;
                 if (i >= args.len) return error.ArgumentMissing;
@@ -609,6 +625,7 @@ pub const Config = struct {
         allocator.free(self.wrap_dir);
         if (self.dashboard_token) |t| allocator.free(t);
         if (self.observer_token) |t| allocator.free(t);
+        if (self.overlay_token) |t| allocator.free(t);
         for (self.expect.items) |e| allocator.free(e);
         self.expect.deinit(allocator);
         for (self.isolate_plugin_names.items) |n| allocator.free(n);
@@ -664,6 +681,7 @@ fn printHelp() void {
         \\  --bind <addr>        Listen address for dashboard / node servers (default: 127.0.0.1)
         \\  --dashboard-token <t> Token for the Inspector WebSocket (default: generated)
         \\  --observer-token <t> Token for the read-only status page /status (default: generated).
+        \\  --overlay-token <t>  Token for the chat overlay /overlay (text-only chat; default: generated).
         \\                       Devices using it only receive core.health.* and cannot publish
         \\  --expect <manifest>  A node that should be running (repeatable). If it is not, the nodes that
         \\                       depend on it are reported in core.health.summary (e.g. a forgotten tool)
