@@ -140,6 +140,11 @@ const sandbox = @import("security/sandbox.zig");
 /// 正しく効いていれば SIGSYS で終わり、ここには戻らない
 fn selftestSeccomp() !void {
     try sandbox.applySeccomp();
+    // libc のスレッドが走り出すときの呼び出し (set_robust_list / rseq) は通る (#68)。
+    // ここで殺されるなら、フィルタの直前に作ったスレッドが負荷の高いときに落ちる
+    var head: [3]usize = .{ 0, 0, 0 };
+    _ = std.os.linux.syscall2(.set_robust_list, @intFromPtr(&head), @sizeOf(@TypeOf(head)));
+    _ = std.os.linux.syscall4(.rseq, 0, 0, 0, 0); // 引数が不正なので EINVAL で返るだけ (殺されなければよい)
     const f = std.fs.cwd().openFile("/etc/hostname", .{}) catch |err| {
         std.debug.print("open failed without being killed: {any}\n", .{err});
         std.process.exit(3);
