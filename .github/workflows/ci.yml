@@ -117,6 +117,9 @@ jobs:
       - name: "E2E — OBS dock: the state (not the chat) with the observer token, text only"
         run: ./tests/e2e/dock.sh
 
+      - name: "E2E — wrap: learn mode counts runs, the panel recommends locking, lock to what was shown"
+        run: ./tests/e2e/wrap_lock.sh
+
       - name: E2E — egress cell as a separate process survives kill -9 (ADR-010 stage 1)
         run: ./tests/e2e/egress_isolation.sh
 

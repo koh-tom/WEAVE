@@ -334,6 +334,7 @@ fn handleConn(p: *Panel, conn: std.net.Server.Connection) void {
     if (post and eq(u8, req.path, "/api/stop")) return apiStop(p, a, conn.stream);
     if (post and eq(u8, req.path, "/api/obs")) return apiObs(a, conn.stream, req);
     if (post and eq(u8, req.path, "/api/wrap")) return apiWrap(a, conn.stream, req);
+    if (post and eq(u8, req.path, "/api/wrap/lock")) return apiWrapLock(a, conn.stream, req);
     respond(conn.stream, 404, "Not Found", "text/plain", "not found");
 }
 
@@ -409,6 +410,7 @@ fn apiState(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) !void {
         .candidates = candidates,
         .history = hw.written(),
         .obs = .{ .locked = quick.obsLocked(), .advice = quick.obsLockAdvice(a) },
+        .wraps = quick.listWraps(a) catch &.{},
         .log = tailLog(a),
         .cwd = std.fs.cwd().realpathAlloc(a, ".") catch ".",
     });
@@ -500,6 +502,21 @@ fn apiWrap(a: std.mem.Allocator, stream: std.net.Stream, req: Req) void {
     });
     std.debug.print("weave gui: '{s}' の宣言を変えました ({s})\n", .{ b.name, req.body });
     respondJson(a, stream, .{ .ok = true });
+}
+
+/// 学習モードのツールを「記録した操作だけを許す」宣言にする (weave wrap lock と同じ、#86)。
+/// count は画面で見せた操作の数。見せた後に記録が増えていたら書き換えない (見ていないものを許さない)
+fn apiWrapLock(a: std.mem.Allocator, stream: std.net.Stream, req: Req) void {
+    const B = struct { name: []const u8, count: usize };
+    const b = std.json.parseFromSliceLeaky(B, a, req.body, .{ .ignore_unknown_fields = true }) catch return fail(a, stream, "形式が違います");
+    const n = quick.lockWrap(a, b.name, b.count) catch |err| return fail(a, stream, switch (err) {
+        error.BadName, error.NotWrapped => "ラップしたツールにありません",
+        error.NothingLearned => "まだ操作の記録がありません",
+        error.Changed => "表示した後に記録が増えました。もう一度見てから押してください",
+        else => "宣言を書けませんでした",
+    });
+    std.debug.print("weave gui: '{s}' をロックしました (許す操作 {d} 個)\n", .{ b.name, n });
+    respondJson(a, stream, .{ .ok = true, .count = n });
 }
 
 // ------------------------------------------------------------------

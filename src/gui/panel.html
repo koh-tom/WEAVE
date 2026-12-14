@@ -95,6 +95,11 @@
   </div>
 
   <div class="panel">
+    <div class="panel-h"><span class="panel-t">WEAVE の下に置いたツール</span><span class="panel-note">Streamer.bot など、WEAVE を通して OBS を操作するツール</span></div>
+    <div class="panel-b flush" id="wraps"></div>
+  </div>
+
+  <div class="panel">
     <div class="panel-h"><span class="panel-t">OBS を守る</span></div>
     <div class="panel-b" id="obs"></div>
   </div>
@@ -211,7 +216,7 @@ function render() {
   $("btn-stop").disabled = busy || !S.managed;
   $("btn-stop").title = S.running && !S.managed ? "パネルの外で起動した WEAVE は、起動したターミナルで止めてください" : "";
   if (!S.running && !S.managed && S.last_exit && !$("msg").textContent) say(`前回: ${S.last_exit}`, "dim");
-  renderTodo(); renderNodes(); renderPlugins(); renderObs(); renderHistory(); renderLog();
+  renderTodo(); renderNodes(); renderPlugins(); renderWraps(); renderObs(); renderHistory(); renderLog();
 }
 
 // コマンドを、押せるボタンに置き換える。置き換えられないものはコマンドをそのまま出す
@@ -307,6 +312,30 @@ function renderObs() {
       ` <button id="obs-btn">守る…</button> <span class="dim">(OBS を閉じてから押します)</span>`;
     $("obs-btn").onclick = () => obsLock(true);
   }
+}
+
+// 学習モード → ロック (#86)。十分に記録したら、記録した操作だけを許す宣言にするよう勧める
+function renderWraps() {
+  const ws = S.wraps || [];
+  if (!ws.length) { $("wraps").innerHTML = `<div class="none">ありません。ターミナルで weave wrap add &lt;名前&gt; を実行すると、ここに出ます</div>`; return; }
+  let html = `<table class="tbl"><tr><th>名前</th><th>状態</th><th>許す操作</th><th></th></tr>`;
+  ws.forEach((w, i) => {
+    const ops = `<span title="${esc(w.allow_text.join("\n"))}">${w.allow.length} 個</span>`;
+    let st, btn = "";
+    if (!w.learning) st = `<span class="ok">宣言どおりに通す</span>`;
+    else if (!w.allow.length) st = `<span class="warn">学習中</span> まだ操作の記録がありません。いつもどおり使ってください`;
+    else if (w.ready) { st = `<span class="warn">学習中</span> 配信 ${w.learn_sessions} 回ぶん記録しました。<b>ロックしてよさそうです</b>`; btn = `<button data-lock="${i}"><b>ロックする…</b></button>`; }
+    else { st = `<span class="warn">学習中</span> 配信 ${w.learn_sessions} 回ぶん。${w.learn_sessions < 3 ? `あと ${3 - w.learn_sessions} 回ほど使ってからロックするのがおすすめです` : ""}`; btn = `<button data-lock="${i}">ロックする…</button>`; }
+    html += `<tr><td class="nw"><b>${esc(w.name)}</b></td><td>${st}</td><td class="nw">${w.learning && !w.allow.length ? "-" : ops}</td><td class="act">${btn}</td></tr>`;
+  });
+  $("wraps").innerHTML = html + `</table>`;
+  $("wraps").querySelectorAll("button[data-lock]").forEach((b) => (b.onclick = () => lockWrap(ws[+b.dataset.lock])));
+}
+async function lockWrap(w) {
+  const msg = `${w.name} に、これからは次の操作だけを許します:\n\n` + w.allow_text.map((t) => `- ${t}`).join("\n") +
+    `\n\nそれ以外 (配信の停止など) は OBS に届かなくなります。あとで操作が増えたら、宣言 (.weave/wrap/${w.name}.json の allow) に足してください。`;
+  if (!confirm(msg)) return;
+  await act("/api/wrap/lock", { name: w.name, count: w.allow.length }, `${w.name} をロックしました。起動中の WEAVE はすぐに読み直します`);
 }
 
 let lastHistory = null;
