@@ -368,6 +368,7 @@ pub fn main() !void {
     try dashboard.start();
     std.debug.print("\x1b[36;1m[INSPECTOR]\x1b[0m http://{s}:{d}/?token={s}\n", .{ if (std.mem.eql(u8, config.bind, "0.0.0.0")) "localhost" else config.bind, config.dashboard_port, dash_token });
     std.debug.print("\x1b[36;1m[STATUS]\x1b[0m    http://{s}:{d}/status?token={s}  (観測専用: 稼働状態だけ。スマホから見るには --bind 0.0.0.0 と PC の IP で)\n", .{ if (std.mem.eql(u8, config.bind, "0.0.0.0")) "localhost" else config.bind, config.dashboard_port, observer_token });
+    std.debug.print("\x1b[36;1m[DOCK]\x1b[0m      http://{s}:{d}/dock?token={s}  (OBS の「ドック → カスタムブラウザドック」に貼ると、OBS の中で状態が見える)\n", .{ if (std.mem.eql(u8, config.bind, "0.0.0.0")) "localhost" else config.bind, config.dashboard_port, observer_token });
 
     std.debug.print("\x1b[36;1m[OVERLAY]\x1b[0m   http://{s}:{d}/overlay?token={s}  (チャットのオーバーレイ: OBS のブラウザソースに貼る。文字だけを表示し、HTML として解釈しない)\n", .{ if (std.mem.eql(u8, config.bind, "0.0.0.0")) "localhost" else config.bind, config.dashboard_port, overlay_token });
 

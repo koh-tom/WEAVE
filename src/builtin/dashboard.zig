@@ -231,7 +231,10 @@ pub const DashboardNode = struct {
         if (req.upgrade_websocket and std.mem.eql(u8, req.path, "/ws")) {
             self.handleWebSocket(conn, req);
         } else if (std.mem.eql(u8, req.path, "/overlay") and std.mem.eql(u8, req.method, "GET")) {
-            serveOverlay(conn.stream) catch {};
+            serveEmbedded(conn.stream, @embedFile("../gui/overlay.html")) catch {};
+            conn.stream.close();
+        } else if (std.mem.eql(u8, req.path, "/dock") and std.mem.eql(u8, req.method, "GET")) {
+            serveEmbedded(conn.stream, @embedFile("../gui/dock.html")) catch {};
             conn.stream.close();
         } else {
             self.serveStatic(conn.stream, req) catch {};
@@ -239,10 +242,9 @@ pub const DashboardNode = struct {
         }
     }
 
-    /// チャットのオーバーレイ (バイナリに埋め込み。dashboard/dist のビルドは要らない)。
+    /// バイナリに埋め込んだ小さいページ (OBS のドックなど)。dashboard/dist のビルドは要らない。
     /// CSP でほかからの読み込みを止め、Trusted Types で innerHTML などへの代入そのものを禁じる
-    fn serveOverlay(stream: std.net.Stream) !void {
-        const html = @embedFile("../gui/overlay.html");
+    fn serveEmbedded(stream: std.net.Stream, html: []const u8) !void {
         var hbuf: [768]u8 = undefined;
         const h = try std.fmt.bufPrint(&hbuf, "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {d}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n" ++
             "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types 'none'\r\n" ++
