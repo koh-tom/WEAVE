@@ -197,6 +197,9 @@ pub const Cell = struct {
     capacity: usize,
     shutdown: bool = false,
     thread: ?std.Thread = null,
+    /// executor スレッドが走り出し、最初の準備 (優先度を下げるなど) を終えた。
+    /// プラグインのプロセスは、全セルがこれになってから seccomp を掛ける (EventBus.waitCellsStarted)
+    started: std.atomic.Value(bool) = std.atomic.Value(bool).init(false),
 
     task_mutex: std.Thread.Mutex = .{},
     tasks: std.ArrayListUnmanaged(Task) = .{},
@@ -445,6 +448,7 @@ pub const Cell = struct {
         tl_current_cell = self;
         defer tl_current_cell = null;
         lowerPriorityIfUntrusted(self.trust);
+        self.started.store(true, .release);
         var next_due: i64 = std.math.maxInt(i64);
         while (true) {
             var timeout: ?u64 = null;
@@ -597,6 +601,25 @@ pub const EventBus = struct {
         self.running = true;
         for (self.cells.items) |c| {
             if (c.thread == null) c.thread = try std.Thread.spawn(.{}, Cell.run, .{c});
+        }
+    }
+
+    /// 起動した全セルの executor スレッドが走り出すまで待つ (最長 timeout_ms)。
+    /// スレッドは作った直後にはまだ走っておらず、走り出すときにシステムコール (libc の set_robust_list / rseq、
+    /// 信頼しないセルの setpriority) を呼ぶ。seccomp の前にこれを待たないと、負荷が高いときにそれが
+    /// フィルタの後になり、プロセスが SIGSYS で殺される (#68)
+    pub fn waitCellsStarted(self: *EventBus, timeout_ms: u32) !void {
+        var waited: u32 = 0;
+        while (true) : (waited += 1) {
+            self.mutex.lock();
+            var all = true;
+            for (self.cells.items) |c| {
+                if (c.thread != null and !c.started.load(.acquire)) all = false;
+            }
+            self.mutex.unlock();
+            if (all) return;
+            if (waited >= timeout_ms) return error.Timeout;
+            std.Thread.sleep(std.time.ns_per_ms);
         }
     }
 
@@ -1283,4 +1306,16 @@ test "EventBus: large payload reaches a tap subscriber" {
     try bus.publish("some.user.topic", big, .BestEffort, 1);
     bus.waitIdle();
     try std.testing.expectEqual(@as(usize, 64 * 1024), S.n);
+}
+
+test "EventBus.waitCellsStarted: returns once every cell thread has started (incl. one created while running) (#68)" {
+    var bus = try EventBus.init(std.testing.allocator, 16);
+    defer bus.deinit();
+    bus.verbose = false;
+    try bus.start();
+    defer bus.stop();
+    const c = try bus.createCell("plugin.slow", .{ .trust = .untrusted });
+    try bus.waitCellsStarted(5000);
+    try std.testing.expect(c.started.load(.acquire));
+    try std.testing.expect(bus.core_cell.started.load(.acquire));
 }
