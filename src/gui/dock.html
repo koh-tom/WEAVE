@@ -66,12 +66,12 @@ const STATUS = {
 };
 
 function show(h) {
-  const problems = h.problems || [], obs = h.obs_problems || [], impacts = h.impacts || [];
+  const problems = h.problems || [], obs = h.obs_problems || [], impacts = h.impacts || [], rates = h.rate_warnings || [];
   const n = problems.length + obs.length;
   sound.count(n);
   const st = $("state");
   if (h.overall === "ok") { st.className = "ok"; st.textContent = "WEAVE: すべて正常"; }
-  else if (h.overall === "warn") { st.className = "warn"; st.textContent = "WEAVE: 動いています (確かめたい設定あり)"; }
+  else if (h.overall === "warn") { st.className = "warn"; st.textContent = rates.length ? `WEAVE: 動いています (操作が多いツール ${rates.length})` : "WEAVE: 動いています (確かめたい設定あり)"; }
   else { st.className = "bad"; st.textContent = `WEAVE: 問題 ${n} 件` + (impacts.length ? ` (巻き込まれ ${impacts.length})` : ""); }
   const list = $("list");
   list.replaceChildren();
@@ -84,6 +84,8 @@ function show(h) {
   for (const p of problems) item(p.node, STATUS[p.status] || p.status);
   for (const o of obs) item(o.plugin, `OBS に断られた: ${o.request}`);
   for (const i of impacts) item(i.node, `${(i.because || []).join(", ")} のせいで止まっている`);
+  // 目安を少し超えただけ (止めてはいない)。どうするかはパネル (weave gui) で選ぶ
+  for (const r of rates) item(r.node, `操作が多い: 1 秒に ${Math.round(r.peak_per_sec)} 回 (目安 ${Math.round(r.limit_per_sec)} 回)。止めてはいません`);
 }
 
 function connect() {
