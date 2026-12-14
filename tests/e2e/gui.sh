@@ -90,7 +90,7 @@ get /api/state > "$DIR/s5.json"
 py "
 assert d['health']['overall']=='ok', d['health']
 assert any(n['name']=='score_tool' and n['status']=='active' for n in d['health']['nodes']), d['health']['nodes']
-e=[x for x in d['plugins'] if x['name']=='score_tool'][0]; assert e['denied']==['pii'] and e['state']=='ok', e
+e=[x for x in d['plugins'] if x['name']=='score_tool'][0]; assert len(e['denied'])==1 and '個人情報' in e['denied'][0] and e['state']=='ok', e
 assert '起動していない' in d['history'], d['history']
 " < "$DIR/s5.json" || fail "after the restart score_tool is not running, or the panel does not show it"
 echo "ok 5: restarted → score_tool runs, all ok, pii shown as removed, history shown"

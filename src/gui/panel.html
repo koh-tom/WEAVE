@@ -8,14 +8,12 @@
   /* 素朴な業務ツールの見た目 (Inspector と同じ)。白地・黒文字・1px の罫線だけ。
      角丸・影・アニメは使わない。色は状態の文字 (動作=緑 / 停止=赤 / 注意=橙) だけ */
   :root {
+    color-scheme: light;
     --bg: #fff; --head: #eee; --line: #bbb; --line-soft: #ddd;
     --t-hi: #111; --t-mid: #555; --t-lo: #888;
     --ok: #1a7f37; --bad: #c62828; --warn: #a15c00;
     --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
     --sans: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root { --bg: #1b1b1b; --head: #2a2a2a; --line: #555; --line-soft: #3a3a3a; --t-hi: #e8e8e8; --t-mid: #aaa; --t-lo: #888; --ok: #5cbf7a; --bad: #ef6b6b; --warn: #e0a040; }
   }
   * { box-sizing: border-box; border-radius: 0; box-shadow: none; }
   html, body { margin: 0; background: var(--bg); color: var(--t-hi); font: 13px/1.5 var(--sans); }
@@ -35,6 +33,8 @@
   .panel-note { font-size: 11px; color: var(--t-mid); }
   .panel-b { padding: 6px 8px; }
   .panel-b.flush { padding: 0; }
+  .sub { display: block; font-size: 11.5px; color: var(--t-lo); }
+  .hint { padding: 6px 8px; border-bottom: 1px solid var(--line-soft); }
 
   table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
   table.tbl th, table.tbl td { border-bottom: 1px solid var(--line-soft); padding: 3px 8px; text-align: left; vertical-align: top; }
@@ -68,9 +68,9 @@
   <span class="name">WEAVE パネル</span>
   <span class="sep">|</span>
   <span>状態: <b id="overall">-</b></span>
-  <button id="btn-start">起動</button>
-  <button id="btn-restart">再起動</button>
-  <button id="btn-stop">停止</button>
+  <button id="btn-start">起動する</button>
+  <button id="btn-restart">再起動する</button>
+  <button id="btn-stop">止める</button>
   <span class="sep">|</span>
   <span class="msg" id="msg"></span>
   <span class="dim mono" id="where"></span>
@@ -78,39 +78,39 @@
 
 <main>
   <div class="panel">
-    <div class="panel-h"><span class="panel-t">要対応</span><span class="panel-note">提案のみ。ボタンを押すまで実行しません</span></div>
+    <div class="panel-h"><span class="panel-t">直すこと</span><span class="panel-note">おすすめの直し方です。ボタンを押すまで何もしません</span></div>
     <div class="panel-b flush" id="todo"></div>
   </div>
 
   <div class="panel">
-    <div class="panel-h"><span class="panel-t">機能</span><span class="panel-note">止まっているものを上に</span></div>
+    <div class="panel-h"><span class="panel-t">いま動いているもの</span><span class="panel-note">止まっているものが上に出ます</span></div>
     <div class="panel-b flush" id="nodes"></div>
   </div>
 
   <div class="panel">
-    <div class="panel-h"><span class="panel-t">プラグイン</span><span class="panel-note">承認したものだけ起動します。変更は次の起動から</span></div>
+    <div class="panel-h"><span class="panel-t">プラグイン</span><span class="panel-note">承認したものだけが動きます。変えたら再起動で反映されます</span></div>
     <div class="panel-b flush" id="plugins"></div>
   </div>
 
   <div class="panel">
-    <div class="panel-h"><span class="panel-t">OBS への直結</span></div>
+    <div class="panel-h"><span class="panel-t">OBS を守る</span></div>
     <div class="panel-b" id="obs"></div>
   </div>
 
   <div class="panel">
-    <div class="panel-h"><span class="panel-t">履歴</span><span class="panel-note">直近 40 件 (weave history と同じ)</span></div>
+    <div class="panel-h"><span class="panel-t">これまでに起きたこと</span><span class="panel-note">新しいものが下</span></div>
     <pre id="history"></pre>
   </div>
 
   <div class="panel">
-    <details><summary>ログ (パネルから起動した WEAVE)</summary><pre id="log"></pre></details>
+    <details><summary>詳しいログ (困ったときに)</summary><pre id="log"></pre></details>
   </div>
 </main>
 
 <dialog id="dlg">
   <div class="panel-h"><span class="panel-t" id="dlg-title"></span><span class="panel-note mono" id="dlg-path"></span></div>
   <div class="dlg-b" id="dlg-body"></div>
-  <div class="dlg-f"><span class="msg" id="dlg-msg"></span><button id="dlg-cancel">やめる</button><button id="dlg-ok"><b>承認</b></button></div>
+  <div class="dlg-f"><span class="msg" id="dlg-msg"></span><button id="dlg-cancel">やめる</button><button id="dlg-ok"><b>承認する</b></button></div>
 </dialog>
 
 <script>
@@ -149,14 +149,14 @@ const STATUS = {
 const DOWN = new Set(["missing", "approval_required", "restarting", "quarantined", "disconnected", "stopped"]);
 const KIND = { wasm: "プラグイン", plugin: "プラグイン", builtin: "内蔵", native: "内蔵", wrapped: "ラップ", remote: "外部" };
 const FILESTATE = {
-  ok: ["ok", "承認済み"], updated: ["warn", "更新あり (権限は同じ)"], permissions_increased: ["bad", "権限が増えた (起動しない)"],
+  ok: ["ok", "使える"], updated: ["warn", "更新あり (権限は同じ)"], permissions_increased: ["bad", "権限が増えた (起動しない)"],
   missing_file: ["bad", "ファイルなし"], no_path: ["dim", "場所の記録なし"], bad_manifest: ["bad", "宣言が読めない"],
 };
 const VERDICT = {
   not_approved: "初めて入れます", updated: "コードが更新されました (権限は増えていません)",
   permissions_increased: "更新で権限が増えました (★ が新しい権限)", approved: "承認済み。外す権限を変えられます",
 };
-const WEIGHT = { strong: ["bad", "強い"], sensitive: ["warn", "要注意"], normal: ["dim", ""] };
+const WEIGHT = { strong: ["bad", "強い権限"], sensitive: ["warn", "要注意"], normal: ["dim", ""] };
 
 // ---------------------------------------------------------------- 描画
 function render() {
@@ -164,10 +164,10 @@ function render() {
   $("where").textContent = S.cwd;
   const h = S.health;
   let ov, cls;
-  if (!S.running) { ov = S.managed || busy ? "起動中…" : "停止"; cls = "dim"; }
-  else if (h.overall === "ok") { ov = "動作中 (問題なし)"; cls = "ok"; }
-  else if (h.overall === "warn") { ov = "動作中 (注意あり)"; cls = "warn"; }
-  else { ov = `動作中 (問題 ${(h.problems || []).length + (h.obs_problems || []).length} 件)`; cls = "bad"; }
+  if (!S.running) { ov = S.managed || busy ? "起動中…" : "止まっています"; cls = "dim"; }
+  else if (h.overall === "ok") { ov = "すべて正常に動いています"; cls = "ok"; }
+  else if (h.overall === "warn") { ov = "動いています (確かめたほうがよい設定あり)"; cls = "warn"; }
+  else { ov = `動いていますが、${(h.problems || []).length + (h.obs_problems || []).length} 件の問題があります`; cls = "bad"; }
   $("overall").textContent = ov; $("overall").className = cls;
   $("btn-start").disabled = busy || S.running || S.managed;
   $("btn-restart").disabled = busy || !S.managed || !S.running;
@@ -180,23 +180,26 @@ function render() {
 // コマンドを、押せるボタンに置き換える。置き換えられないものはコマンドをそのまま出す
 function buttonsFor(cmd) {
   let m;
-  if ((m = cmd.match(/^weave add (.+)$/)) && !m[1].startsWith("<")) return [["承認…", () => openApprove(m[1])]];
+  if ((m = cmd.match(/^weave add (.+)$/)) && !m[1].startsWith("<")) return [["中身を見て承認…", () => openApprove(m[1])]];
   if (cmd === "weave up") {
-    if (!S.running && !S.managed) return [["起動", start]];
-    if (S.managed) return [["再起動", restart]];
+    if (!S.running && !S.managed) return [["起動する", start]];
+    if (S.managed) return [["再起動する", restart]];
     return [];
   }
-  if (cmd.startsWith("weave history")) return [["履歴へ", () => $("history").scrollIntoView()]];
+  if (cmd.startsWith("weave history")) return [["これまでを見る", () => $("history").scrollIntoView()]];
   if (cmd === "weave setup --lock-obs") return [["OBS をロック…", () => obsLock(true)]];
   return null;
 }
 
 function renderTodo() {
   const list = S.suggestions || [];
-  if (!list.length) { $("todo").innerHTML = `<div class="none">なし${S.running ? "" : " (停止中のため、履歴と設定だけで判断)"}</div>`; return; }
-  let html = `<table class="tbl"><tr><th>対象</th><th>内容</th><th>コマンド</th><th></th></tr>`;
+  let html = "";
+  if (!S.running && !S.managed && !S.plugins.length)
+    html += `<div class="hint">はじめに: 下の「まだ使っていないプラグイン」から使うものを選んで承認し、上の「起動する」を押します。</div>`;
+  if (!list.length) { $("todo").innerHTML = html + `<div class="none">いま直すことはありません</div>`; return; }
+  html += `<table class="tbl"><tr><th>対象</th><th>どうなっているか</th><th></th></tr>`;
   list.forEach((s, i) => {
-    html += `<tr><td class="nw"><b>${esc(s.node)}</b></td><td>${esc(s.why)}</td><td class="mono dim">${s.commands.map(esc).join("<br>") || "-"}</td><td class="act" data-i="${i}"></td></tr>`;
+    html += `<tr><td class="nw"><b>${esc(s.node)}</b></td><td>${esc(s.why)}${s.commands.length ? `<span class="sub">コマンドなら: <span class="mono">${s.commands.map(esc).join(" → ")}</span></span>` : ""}</td><td class="act" data-i="${i}"></td></tr>`;
   });
   $("todo").innerHTML = html + `</table>`;
   $("todo").querySelectorAll("td.act").forEach((td) => {
@@ -208,17 +211,16 @@ function renderTodo() {
 
 function renderNodes() {
   const h = S.health;
-  if (!S.running) { $("nodes").innerHTML = `<div class="none">停止中</div>`; return; }
-  const problems = Object.fromEntries((h.problems || []).map((p) => [p.node, p]));
-  const impacted = Object.fromEntries((h.impacts || []).map((i) => [i.node, i]));
+  if (!S.running) { $("nodes").innerHTML = `<div class="none">WEAVE が止まっています。「起動する」を押すと、ここに出ます</div>`; return; }
+    const impacted = Object.fromEntries((h.impacts || []).map((i) => [i.node, i]));
   const rank = (n) => (DOWN.has(n.status) ? 0 : impacted[n.name] || n.status === "degraded" ? 1 : 2);
   const nodes = [...(h.nodes || [])].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
-  let html = `<table class="tbl"><tr><th>名前</th><th>種類</th><th>状態</th><th>備考</th></tr>`;
+  let html = `<table class="tbl"><tr><th>名前</th><th>種類</th><th>状態</th><th>理由</th></tr>`;
   for (const n of nodes) {
     const imp = impacted[n.name];
     let st, cls, note = "";
-    if (DOWN.has(n.status)) { st = STATUS[n.status] || n.status; cls = "bad"; note = problems[n.name]?.action || ""; }
-    else if (imp) { st = "止まっている"; cls = "warn"; note = `${imp.because.join(", ")} が止まっているため`; }
+    if (DOWN.has(n.status)) { st = STATUS[n.status] || n.status; cls = "bad"; note = "直し方は上の「直すこと」"; }
+    else if (imp) { st = "止まっている"; cls = "warn"; note = `${imp.because.join(", ")} が止まっているため、巻き込まれています`; }
     else { st = STATUS[n.status] || n.status; cls = n.status === "degraded" ? "warn" : "ok"; }
     html += `<tr><td class="nw"><b>${esc(n.name)}</b></td><td class="nw dim">${esc(KIND[n.kind] || n.kind)}</td><td class="nw ${cls}">${esc(st)}</td><td>${esc(note)}</td></tr>`;
   }
@@ -227,34 +229,43 @@ function renderNodes() {
   $("nodes").innerHTML = html + `</table>`;
 }
 
+let candOpen = false;
 function renderPlugins() {
-  const rows = [];
-  for (const p of S.plugins) {
-    const [cls, label] = FILESTATE[p.state] || ["dim", p.state];
-    const rank = cls === "bad" ? 0 : cls === "warn" ? 1 : 2;
-    rows.push({ rank, html: `<tr><td class="nw"><b>${esc(p.name)}</b> <span class="dim">${esc(p.version)}</span></td><td class="nw ${cls}">${esc(label)}</td>` +
-      `<td>${p.denied.length ? p.denied.map((d) => `<code>✕ ${esc(d)}</code>`).join(" ") : `<span class="dim">-</span>`}${p.strong ? ` <span class="bad">強い権限 ${p.strong}</span>` : ""}</td>` +
-      `<td class="mono dim">${esc(p.path)}</td>` +
-      `<td class="act">${p.path.endsWith(".wasm") && p.state !== "missing_file" ? `<button data-edit="${esc(p.path)}">権限…</button> ` : ""}<button data-remove="${esc(p.name)}">取消</button></td></tr>` });
+  let html = "";
+  if (S.plugins.length) {
+    const rank = (p) => { const c = (FILESTATE[p.state] || ["dim"])[0]; return c === "bad" ? 0 : c === "warn" ? 1 : 2; };
+    html += `<table class="tbl"><tr><th>使っているプラグイン</th><th>状態</th><th>使わせていない権限</th><th></th></tr>`;
+    for (const p of [...S.plugins].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))) {
+      const [cls, label] = FILESTATE[p.state] || ["dim", p.state];
+      html += `<tr><td class="nw" title="${esc(p.path)}"><b>${esc(p.name)}</b> <span class="dim">${esc(p.version)}</span></td><td class="nw ${cls}">${esc(label)}</td>` +
+        `<td>${p.denied.length ? p.denied.map((d) => esc(d)).join(", ") : `<span class="dim">なし</span>`}</td>` +
+        `<td class="act">${p.path.endsWith(".wasm") && p.state !== "missing_file" ? `<button data-edit="${esc(p.path)}">権限を見直す…</button> ` : ""}<button data-remove="${esc(p.name)}">使うのをやめる</button></td></tr>`;
+    }
+    html += `</table>`;
+  } else html += `<div class="none">まだ承認したプラグインはありません</div>`;
+  if (S.candidates.length) {
+    const rows = S.candidates.map((c) => `<tr><td title="${esc(c.path)}"><b>${esc(c.name)}</b></td><td class="act"><button data-edit="${esc(c.path)}">中身を見て承認…</button></td></tr>`).join("");
+    const head = `まだ使っていないプラグイン (${S.candidates.length})`;
+    const table = `<table class="tbl">${rows}</table>`;
+    html += S.candidates.length > 5 && S.plugins.length
+      ? `<details ${candOpen ? "open" : ""} style="border-top:1px solid var(--line)"><summary>${head}</summary>${table}</details>`
+      : `<div class="hint" style="border-top:1px solid var(--line);font-weight:700">${head}</div>${table}`;
   }
-  for (const c of S.candidates) {
-    rows.push({ rank: 3, html: `<tr><td class="nw"><b>${esc(c.name)}</b></td><td class="nw dim">未承認</td><td><span class="dim">-</span></td><td class="mono dim">${esc(c.path)}</td><td class="act"><button data-edit="${esc(c.path)}">承認…</button></td></tr>` });
-  }
-  if (!rows.length) { $("plugins").innerHTML = `<div class="none">プラグインが見つかりません</div>`; return; }
-  rows.sort((a, b) => a.rank - b.rank);
-  $("plugins").innerHTML = `<table class="tbl"><tr><th>名前</th><th>状態</th><th>外した権限</th><th>場所</th><th></th></tr>${rows.map((r) => r.html).join("")}</table>`;
+  $("plugins").innerHTML = html;
   $("plugins").querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => openApprove(b.dataset.edit)));
   $("plugins").querySelectorAll("[data-remove]").forEach((b) => (b.onclick = () => removePlugin(b.dataset.remove)));
+  const d = $("plugins").querySelector("details");
+  if (d) d.ontoggle = () => (candOpen = d.open);
 }
 
 function renderObs() {
   const o = S.obs;
   if (o.locked) {
-    $("obs").innerHTML = `<span class="ok">ロック中</span> OBS (4455) のパスワードは WEAVE だけが知っています。 <button id="obs-btn">解除…</button>`;
+    $("obs").innerHTML = `<span class="ok">守っています</span> OBS に直接つなげるのは WEAVE だけです。ほかのツールは WEAVE を通してしか OBS を操作できません。 <button id="obs-btn">元に戻す…</button>`;
     $("obs-btn").onclick = () => obsLock(false);
   } else {
-    $("obs").innerHTML = (o.advice ? `<span class="warn">素通りできる</span> ${esc(o.advice)}` : `<span class="dim">ロックしていない</span> ラップしたツールを使うなら、OBS のパスワードを WEAVE だけが知る値にできます (OBS を閉じてから)。`) +
-      ` <button id="obs-btn">ロック…</button>`;
+    $("obs").innerHTML = (o.advice ? `<span class="warn">すり抜けられます</span> WEAVE の下に置いたツールが、OBS に直接つなぎ直すと WEAVE を通らずに操作できます。` : `<span class="dim">していません</span> OBS のパスワードを WEAVE だけが知る値に変えると、ほかのツールが OBS に直接つなげなくなります。`) +
+      ` <button id="obs-btn">守る…</button> <span class="dim">(OBS を閉じてから押します)</span>`;
     $("obs-btn").onclick = () => obsLock(true);
   }
 }
@@ -301,8 +312,8 @@ const stop = () => act("/api/stop", {}, "停止しました");
 async function restart() { if (await act("/api/stop", {})) { await new Promise((r) => setTimeout(r, 300)); await act("/api/start", {}, "再起動しました"); } }
 
 async function removePlugin(name) {
-  if (!confirm(`${name} の承認を取り消します。次の起動から起動しません。`)) return;
-  await act("/api/remove", { name }, `${name} の承認を取り消しました`);
+  if (!confirm(`${name} を使うのをやめますか? (承認を取り消します。再起動で反映されます)`)) return;
+  await act("/api/remove", { name }, `${name} の承認を取り消しました。再起動で反映されます`);
 }
 
 async function obsLock(lock) {
@@ -320,17 +331,18 @@ async function openApprove(path) {
   if (!r.ok) { say(r.error, "bad"); return; }
   const p = r.plugin; current = p;
   $("dlg-title").textContent = `${p.name} ${p.version} — ${VERDICT[p.verdict] || ""}`;
-  $("dlg-path").textContent = p.path;
-  let html = `<table class="tbl"><tr><th>許可</th><th>区分</th><th>内容</th><th>重さ</th><th>トピック</th></tr>`;
+  $("dlg-path").title = p.path;
+  $("dlg-path").textContent = "このプラグインができること。させたくないもののチェックを外します";
+  let html = `<table class="tbl"><tr><th>させる</th><th>種類</th><th>できること</th><th>注意</th></tr>`;
   p.perms.forEach((x, i) => {
     const [wc, wl] = WEIGHT[x.weight] || ["dim", ""];
     html += `<tr class="${x.denied ? "off" : ""}"><td><input type="checkbox" data-i="${i}" ${x.denied ? "" : "checked"}></td><td class="nw">${esc(x.group)}</td>` +
-      `<td>${x.new ? "★ " : ""}${esc(x.text)}</td><td class="nw ${wc}">${wl}</td><td class="mono dim">${esc(x.topic)}</td></tr>`;
+      `<td title="${esc(x.topic)}">${x.new ? "★ " : ""}${esc(x.text)}</td><td class="nw ${wc}">${wl}</td></tr>`;
   });
-  if (!p.perms.length) html += `<tr><td colspan="5" class="dim">権限の宣言なし</td></tr>`;
+  if (!p.perms.length) html += `<tr><td colspan="4" class="dim">特別な権限はありません</td></tr>`;
   html += `</table><table class="tbl" style="border-top:1px solid var(--line)">` +
-    `<tr><th style="width:9em">乗っ取られたら</th><td>${p.sinks.length ? `届く出口: ${esc(p.sinks.join(", "))}` : "外部の出口には届かない"}</td></tr>` +
-    `<tr><th>署名</th><td>${esc(p.signature)}</td></tr></table>`;
+    `<tr><th style="width:11em">もし乗っ取られたら</th><td>${p.sinks.length ? `${esc(p.sinks.join(", "))} まで影響が届きます` : "配信や外部には影響しません"}</td></tr>` +
+    `<tr><th>作者の署名</th><td>${esc(p.signature)}</td></tr></table>`;
   $("dlg-body").innerHTML = html;
   $("dlg-body").querySelectorAll("input[type=checkbox]").forEach((cb) => (cb.onchange = () => { cb.closest("tr").classList.toggle("off", !cb.checked); updateDlg(); }));
   updateDlg();
@@ -341,7 +353,7 @@ function denied() {
 }
 function updateDlg() {
   const n = denied().length;
-  $("dlg-msg").innerHTML = n ? `<span class="warn">${n} 件を外して承認</span> <span class="dim">(使おうとしたら拒否して記録)</span>` : `<span class="dim">外す権限はチェックを外す</span>`;
+  $("dlg-msg").innerHTML = n ? `<span class="warn">${n} 件をさせずに承認します</span> <span class="dim">(しようとしたら止めて記録します)</span>` : `<span class="dim">させたくないことがあれば、チェックを外します</span>`;
 }
 $("dlg-cancel").onclick = () => $("dlg").close();
 $("dlg-ok").onclick = async () => {

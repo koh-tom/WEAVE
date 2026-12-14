@@ -371,8 +371,11 @@ fn apiState(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) !void {
 
     var rows = std.ArrayListUnmanaged(PluginRow){};
     for (store.entries.items) |e| {
+        // 外した権限は人の言葉で (トピック名では配信者に伝わらない)
         var denied = std.ArrayListUnmanaged([]const u8){};
-        inline for (.{ "subscribe", "publish", "data_access" }) |f| try denied.appendSlice(a, @field(e.denied, f));
+        for (e.denied.subscribe) |t| try denied.append(a, approval.describeSubscribe(t).text);
+        for (e.denied.publish) |t| try denied.append(a, approval.describePublish(t).text);
+        for (e.denied.data_access) |t| try denied.append(a, approval.describeDataAccess(t).text);
         var strong: usize = 0;
         for (e.permissions.publish) |t| if (approval.describePublish(t).weight == .strong) {
             strong += 1;
