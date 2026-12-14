@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>WEAVE</title>
+<style>
+  /* OBS の「カスタムブラウザドック」に貼る、いまの状態だけの小さい表示。白地・黒文字・1px の罫線だけ */
+  html, body { margin: 0; background: #fff; color: #111; font: 13px/1.45 system-ui, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif; }
+  #state { padding: 6px 8px; border-bottom: 1px solid #bbb; font-weight: 700; }
+  #state.ok { color: #1a7f37; } #state.bad { color: #c62828; } #state.warn { color: #a15c00; } #state.off { color: #888; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 4px 8px; border-bottom: 1px solid #ddd; }
+  li b { margin-right: .4em; }
+  .why { color: #555; font-size: 12px; }
+  #foot { padding: 4px 8px; color: #888; font-size: 11px; }
+</style>
+</head>
+<body>
+<div id="state" class="off">WEAVE: 接続しています…</div>
+<ul id="list"></ul>
+<div id="foot">直し方は WEAVE パネル (weave gui) で</div>
+<script>
+"use strict";
+// 観測専用のトークンで繋ぐ (届くのは稼働状態だけ。チャットの本文などは届かない)。文字は textContent でだけ入れる
+const token = new URLSearchParams(location.search).get("token") || "";
+history.replaceState(null, "", location.pathname);
+const $ = (id) => document.getElementById(id);
+const STATUS = {
+  missing: "起動していない", approval_required: "承認待ち", restarting: "作り直し中", quarantined: "何度も落ちたので止めている",
+  disconnected: "つながっていない", stopped: "止まった",
+};
+
+function show(h) {
+  const problems = h.problems || [], obs = h.obs_problems || [], impacts = h.impacts || [];
+  const n = problems.length + obs.length;
+  const st = $("state");
+  if (h.overall === "ok") { st.className = "ok"; st.textContent = "WEAVE: すべて正常"; }
+  else if (h.overall === "warn") { st.className = "warn"; st.textContent = "WEAVE: 動いています (確かめたい設定あり)"; }
+  else { st.className = "bad"; st.textContent = `WEAVE: 問題 ${n} 件` + (impacts.length ? ` (巻き込まれ ${impacts.length})` : ""); }
+  const list = $("list");
+  list.replaceChildren();
+  const item = (name, why) => {
+    const li = document.createElement("li");
+    const b = document.createElement("b"); b.textContent = name;
+    const s = document.createElement("span"); s.className = "why"; s.textContent = why;
+    li.append(b, s); list.append(li);
+  };
+  for (const p of problems) item(p.node, STATUS[p.status] || p.status);
+  for (const o of obs) item(o.plugin, `OBS に断られた: ${o.request}`);
+  for (const i of impacts) item(i.node, `${(i.because || []).join(", ")} のせいで止まっている`);
+}
+
+function connect() {
+  const ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws?token=${encodeURIComponent(token)}`);
+  ws.onmessage = (ev) => {
+    let m;
+    try { m = JSON.parse(ev.data); } catch { return; }
+    if (m && m.topic === "core.health.summary" && m.payload) show(m.payload);
+  };
+  ws.onclose = () => {
+    $("state").className = "off";
+    $("state").textContent = "WEAVE: 止まっています (つながりません)";
+    $("list").replaceChildren();
+    setTimeout(connect, 2000);
+  };
+}
+connect();
+</script>
+</body>
+</html>
