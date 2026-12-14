@@ -1,0 +1,57 @@
+name: Release
+
+# v* のタグを付けたら、ビルド済みの配布物を作って署名し、GitHub Releases に置く (#87)。
+# 署名の秘密鍵は Secret WEAVE_RELEASE_KEY にだけある。署名がリポジトリの公開鍵 (keys/release.pub) で
+# 検証できなければ置かない (鍵の取り違えや、Secret の差し替えに気づくため)。
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.15.2
+
+      - name: Check the signing key and the public key in the repository
+        env:
+          WEAVE_RELEASE_KEY: ${{ secrets.WEAVE_RELEASE_KEY }}
+        run: |
+          test -n "$WEAVE_RELEASE_KEY" || { echo "::error::Secret WEAVE_RELEASE_KEY がありません (docs/VERIFY.md)"; exit 1; }
+          test -f keys/release.pub && test -f keys/release.pem || { echo "::error::keys/release.pub と keys/release.pem をリポジトリに入れてください"; exit 1; }
+
+      - name: Build, package and sign
+        env:
+          WEAVE_RELEASE_KEY: ${{ secrets.WEAVE_RELEASE_KEY }}
+        run: |
+          umask 077
+          KEYDIR=$(mktemp -d)
+          printf '%s' "$WEAVE_RELEASE_KEY" > "$KEYDIR/release.key"
+          cp keys/release.pub "$KEYDIR/release.pub"
+          ./scripts/package.sh "$GITHUB_REF_NAME" dist "$KEYDIR/release.key"
+          rm -rf "$KEYDIR"
+
+      - name: Verify with the public key in the repository (as users will)
+        run: |
+          cd dist
+          openssl pkeyutl -verify -pubin -inkey ../keys/release.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
+          sha256sum -c SHA256SUMS
+          rm -f release.pem # 利用者は Releases ではなくリポジトリの公開鍵を使う
+
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --title "WEAVE $GITHUB_REF_NAME" \
+            --notes "Linux x86_64 版 (WSL2 でも動きます)。入れる前に docs/VERIFY.md の手順で署名とハッシュを確かめてください。"
