@@ -47,10 +47,26 @@ pub const Spec = struct {
     burst: f64 = 20,
     /// 上限を超えたときに止める秒数
     quarantine_secs: u32 = 10,
+    /// 上限 (rate_per_sec / burst) を超えたときにどうするか (#85)。
+    ///   "warn":  まず知らせるだけで、操作は通す。誤検知で正しい演出を配信中に止めると、それ自体が配信事故になるため。
+    ///            ただし上限の HARD_FACTOR 倍を超えたら、明らかな暴走として止める
+    ///   "pause": 上限を超えたらすぐ止める (止めている間の操作は通さず、画面を暴走の前に戻す)
+    on_excess: []const u8 = "warn",
 };
 
+/// "warn" でも、上限のこの倍を超えたら止める
+pub const HARD_FACTOR: f64 = 3;
+/// "warn" でも、上限を超えた状態がこれだけ続いたら止める (ゆっくりした暴走: 画面がちらつき続ける)
+pub const SUSTAIN_MS: i64 = 10_000;
+/// 超えていない時間がこれだけあれば、「続いている」を数え直す
+const SUSTAIN_GAP_MS: i64 = 2_000;
+/// 上限を超えなくなってから、知らせを消すまで
+const WARN_CLEAR_MS: i64 = 10_000;
+/// 知らせを出し直す間隔 (超え続けている間、件数を更新する)
+const WARN_REEMIT_MS: i64 = 5_000;
+
 /// learn モードでも通さない操作 (配信・録画を止める、OBS を落とす類)
-pub const ALWAYS_ASK = [_][]const u8{ "StopStream", "ToggleStream", "StopRecord", "ToggleRecord", "StopVirtualCam", "Sleep" };
+pub const ALWAYS_ASK = [_][]const u8{ "StopStream", "ToggleStream", "StopRecord", "ToggleRecord", "StopVirtualCam", "Sleep", "RemoveScene", "RemoveInput" };
 
 /// 要求が allow のどれかに当たるか。key は "Type" または "Type:target"
 pub fn matches(allow: []const []const u8, key: []const u8) bool {
@@ -107,7 +123,15 @@ const Tool = struct {
     registered: bool = false,
     mutex: std.Thread.Mutex = .{},
     tokens: f64,
+    /// 明らかな暴走を見分ける、上限の HARD_FACTOR 倍のバケツ
+    hard_tokens: f64,
     last_refill_ms: i64,
+    /// 上限を超えたが、知らせるだけにしている (on_excess = "warn")
+    warning: bool = false,
+    last_excess_ms: i64 = 0,
+    /// 上限を超え続けている始まり (SUSTAIN_GAP_MS あくと数え直す)
+    excess_since_ms: i64 = 0,
+    last_warn_emit_ms: i64 = 0,
     quarantine_until_ms: i64 = 0,
     last_mutation_ms: i64 = 0,
     /// 暴走前の状態: key ("item:<scene>#<id>" / "scene" / "input:<name>") → 戻すための要求 (JSON)
@@ -131,6 +155,9 @@ const Tool = struct {
     fn learning(self: *const Tool) bool {
         return std.mem.eql(u8, self.parsed.value.mode, "learn");
     }
+    fn pausesAtLimit(self: *const Tool) bool {
+        return std.mem.eql(u8, self.parsed.value.on_excess, "pause");
+    }
 
     fn deinit(self: *Tool, a: std.mem.Allocator) void {
         for (self.originals.keys(), self.originals.values()) |k, v| {
@@ -146,11 +173,14 @@ const Tool = struct {
         a.free(self.spec_path);
     }
 
-    /// 1 件ぶんのトークンを取る。足りなければ false
-    fn take(self: *Tool, now: i64) bool {
+    const Take = enum { ok, over, hard_over };
+
+    /// 1 件ぶんのトークンを取る。上限内なら ok、上限を超えたら over、上限の HARD_FACTOR 倍も超えたら hard_over
+    fn take(self: *Tool, now: i64) Take {
         const s = self.spec();
         const dt = @as(f64, @floatFromInt(@max(0, now - self.last_refill_ms))) / 1000.0;
         self.tokens = @min(s.burst, self.tokens + dt * s.rate_per_sec);
+        self.hard_tokens = @min(s.burst * HARD_FACTOR, self.hard_tokens + dt * s.rate_per_sec * HARD_FACTOR);
         self.last_refill_ms = now;
         // 直近 1 秒の件数 (理由の表示用)
         if (now - self.window_start_ms >= 1000) {
@@ -159,9 +189,31 @@ const Tool = struct {
         }
         self.window_count += 1;
         self.peak_per_sec = @max(self.peak_per_sec, self.window_count);
-        if (self.tokens < 1) return false;
+        if (self.hard_tokens < 1) return .hard_over;
+        self.hard_tokens -= 1;
+        if (self.tokens < 1) return .over;
         self.tokens -= 1;
-        return true;
+        return .ok;
+    }
+
+    const Decision = enum { ok, warn, pause_at_limit, pause_hard, pause_sustained };
+
+    /// 1 件の操作を通すか (#85)。上限内は ok。上限を超えたら、on_excess = "pause" なら止め、"warn" なら知らせるだけ。
+    /// "warn" でも、上限の HARD_FACTOR 倍を超えるか、超えた状態が SUSTAIN_MS 続いたら止める
+    fn decide(self: *Tool, now: i64) Decision {
+        const took = self.take(now);
+        if (took == .ok) return .ok;
+        if (took == .hard_over) return .pause_hard;
+        if (self.pausesAtLimit()) return .pause_at_limit;
+        if (self.excess_since_ms == 0 or now - self.last_excess_ms > SUSTAIN_GAP_MS) self.excess_since_ms = now;
+        self.last_excess_ms = now;
+        if (now - self.excess_since_ms >= SUSTAIN_MS) return .pause_sustained;
+        return .warn;
+    }
+
+    fn refillAll(self: *Tool) void {
+        self.tokens = self.spec().burst;
+        self.hard_tokens = self.spec().burst * HARD_FACTOR;
     }
 };
 
@@ -211,7 +263,7 @@ pub const ObsGate = struct {
                 continue;
             };
             const t = try allocator.create(Tool);
-            t.* = .{ .gate = self, .spec_path = path, .parsed = parsed, .node_id = next_id, .tokens = parsed.value.burst, .last_refill_ms = now };
+            t.* = .{ .gate = self, .spec_path = path, .parsed = parsed, .node_id = next_id, .tokens = parsed.value.burst, .hard_tokens = parsed.value.burst * HARD_FACTOR, .last_refill_ms = now };
             t.spec_mtime = if (std.fs.cwd().statFile(path)) |st| st.mtime else |_| 0;
             for (parsed.value.learned) |l| try t.learned.put(allocator, try allocator.dupe(u8, l), {});
             next_id += 1;
@@ -297,6 +349,14 @@ pub const ObsGate = struct {
         return null;
     }
 
+    /// 上限を超えたが知らせるだけのとき (core.wrap.status の state = "warning")。peak と limit はパネルの「許す」ボタンが使う
+    fn publishWarning(self: *ObsGate, t: *Tool, reason: []const u8, peak: u32, limit: u32) void {
+        var buf: [1024]u8 = undefined;
+        var w = std.io.Writer.fixed(&buf);
+        w.print("{f}", .{std.json.fmt(.{ .node_id = t.node_id, .name = t.name(), .state = "warning", .reason = reason, .peak_per_sec = peak, .limit_per_sec = limit, .forwarded = t.forwarded, .denied = t.denied }, .{})}) catch return;
+        self.bus.publish(STATUS_TOPIC, w.buffered(), .BestEffort, 0) catch {};
+    }
+
     fn publishStatus(self: *ObsGate, t: *Tool, state: []const u8, reason: []const u8, until_ms: i64) void {
         var buf: [1024]u8 = undefined;
         var w = std.io.Writer.fixed(&buf);
@@ -357,11 +417,21 @@ pub const ObsGate = struct {
                 const expired = t.quarantine_until_ms != 0 and now >= t.quarantine_until_ms;
                 if (expired) {
                     t.quarantine_until_ms = 0;
-                    t.tokens = t.spec().burst;
+                    t.refillAll();
+                    t.peak_per_sec = 0;
+                }
+                const calmed = t.warning and now - t.last_excess_ms >= WARN_CLEAR_MS;
+                if (calmed) {
+                    t.warning = false;
+                    t.excess_since_ms = 0;
                     t.peak_per_sec = 0;
                 }
                 const connected = self.isConnected(t);
                 t.mutex.unlock();
+                if (calmed) {
+                    self.publishStatus(t, "active", "操作の速さが目安の中に戻りました", 0);
+                    log.info("ObsGate: {s} back under its rate", .{t.name()});
+                }
                 if (expired) {
                     if (self.bus.graph) |g| g.updateNodeStatus(t.node_id, if (connected) .active else .starting);
                     self.publishStatus(t, "active", "止めていた時間が過ぎたので、操作を再び通します", 0);
@@ -705,11 +775,30 @@ const Conn = struct {
             } else t.suppressed_denies += 1;
             return .{ .denied = std.fmt.bufPrint(msg_buf, "WEAVE: {s} には {s} の権限がありません (.weave/wrap/{s}.json の allow に無い操作)", .{ s.name, key, s.name }) catch "WEAVE: denied" };
         }
-        if (!t.take(now)) {
+        const decision = t.decide(now);
+        const sustained = decision == .pause_sustained;
+        if (decision == .warn) {
+            // 知らせるだけ: 操作は通す。超え続けている間は、件数を更新して知らせ直す
+            if (!t.warning or now - t.last_warn_emit_ms >= WARN_REEMIT_MS) {
+                t.warning = true;
+                t.last_warn_emit_ms = now;
+                var rb: [384]u8 = undefined;
+                const limit: u32 = @intFromFloat(s.rate_per_sec);
+                const reason = std.fmt.bufPrint(&rb, "1 秒に {d} 回の操作 (目安 {d} 回)。いまは知らせるだけで、止めていません。{d} 回を超えるか、{d} 秒続いたら止めます", .{ t.peak_per_sec, limit, @as(u32, @intFromFloat(s.rate_per_sec * HARD_FACTOR)), @divFloor(SUSTAIN_MS, 1000) }) catch "too many requests";
+                gate.publishWarning(t, reason, t.peak_per_sec, limit);
+                log.warn("ObsGate: {s} over its rate (warn only): {s}", .{ s.name, reason });
+            }
+        } else if (decision != .ok) {
+            t.warning = false;
+            t.excess_since_ms = 0;
             t.quarantine_until_ms = now + @as(i64, s.quarantine_secs) * 1000;
             t.denied += 1;
             var rb: [256]u8 = undefined;
-            const reason = std.fmt.bufPrint(&rb, "1 秒に {d} 回の操作 (上限 {d} 回)。{s} からの OBS 操作だけを {d} 秒止め、画面を暴走の前に戻しました", .{ t.peak_per_sec, @as(u32, @intFromFloat(s.rate_per_sec)), s.name, s.quarantine_secs }) catch "too many requests";
+            const cap = if (t.pausesAtLimit() or sustained) s.rate_per_sec else s.rate_per_sec * HARD_FACTOR;
+            const reason = (if (sustained)
+                std.fmt.bufPrint(&rb, "目安 (1 秒に {d} 回) を超えた操作が {d} 秒続きました (1 秒に {d} 回)。{s} からの OBS 操作だけを {d} 秒止め、画面を暴走の前に戻しました", .{ @as(u32, @intFromFloat(cap)), @divFloor(SUSTAIN_MS, 1000), t.peak_per_sec, s.name, s.quarantine_secs })
+            else
+                std.fmt.bufPrint(&rb, "1 秒に {d} 回の操作 (上限 {d} 回)。{s} からの OBS 操作だけを {d} 秒止め、画面を暴走の前に戻しました", .{ t.peak_per_sec, @as(u32, @intFromFloat(cap)), s.name, s.quarantine_secs })) catch "too many requests";
             emitSecurity(gate.bus, "limit_exceeded", t.node_id, s.name, "obs_rate", reason);
             if (gate.bus.graph) |g| g.updateNodeStatus(t.node_id, .quarantined);
             gate.publishStatus(t, "quarantined", reason, t.quarantine_until_ms);
@@ -971,4 +1060,64 @@ test "対象の取り出し" {
 test "learn モードでも配信停止は通さない" {
     try std.testing.expect(isAlwaysAsk("StopStream"));
     try std.testing.expect(!isAlwaysAsk("SetCurrentProgramScene"));
+}
+
+test "上限を超えたら知らせるだけ、上限の 3 倍を超えたら止める (#85)" {
+    const a = std.testing.allocator;
+    const mk = struct {
+        fn tool(al: std.mem.Allocator, json: []const u8) !Tool {
+            const parsed = try std.json.parseFromSlice(Spec, al, json, .{ .ignore_unknown_fields = true, .allocate = .alloc_always });
+            return .{ .gate = undefined, .spec_path = "", .parsed = parsed, .node_id = 1, .tokens = parsed.value.burst, .hard_tokens = parsed.value.burst * HARD_FACTOR, .last_refill_ms = 0 };
+        }
+    };
+    // 1 秒に 5 回・瞬間 5 回まで。同じ時刻に 20 回送る (補充なし)
+    var t = try mk.tool(a, "{\"name\":\"bot\",\"password\":\"x\",\"rate_per_sec\":5,\"burst\":5}");
+    defer t.parsed.deinit();
+    try std.testing.expect(!t.pausesAtLimit()); // 既定は知らせるだけ
+    var counts = [_]u32{ 0, 0, 0 };
+    for (0..20) |_| counts[@intFromEnum(t.take(0))] += 1;
+    try std.testing.expectEqual(@as(u32, 5), counts[@intFromEnum(Tool.Take.ok)]); // 上限まではそのまま
+    try std.testing.expectEqual(@as(u32, 10), counts[@intFromEnum(Tool.Take.over)]); // 3 倍 (15) までは知らせるだけ
+    try std.testing.expectEqual(@as(u32, 5), counts[@intFromEnum(Tool.Take.hard_over)]); // それを超えたら止める
+
+    // 時間が経てば両方のバケツが戻る
+    try std.testing.expectEqual(Tool.Take.ok, t.take(2000));
+
+    // ゆっくりした暴走: 1 秒に 8 回 (目安 5 回、3 倍の 15 回には届かない) を送り続けると、10 秒で止まる
+    var slow = try mk.tool(a, "{\"name\":\"bot\",\"password\":\"x\",\"rate_per_sec\":5,\"burst\":5}");
+    defer slow.parsed.deinit();
+    var first_warn: ?i64 = null;
+    var paused_at: ?i64 = null;
+    var ms: i64 = 0;
+    while (ms < 20_000 and paused_at == null) : (ms += 125) switch (slow.decide(ms)) {
+        .warn => first_warn = first_warn orelse ms,
+        .pause_sustained => paused_at = ms,
+        .ok => {},
+        else => return error.TestUnexpectedResult,
+    };
+    try std.testing.expect(first_warn != null);
+    try std.testing.expect(paused_at.? - first_warn.? >= SUSTAIN_MS and paused_at.? - first_warn.? < SUSTAIN_MS + 500);
+
+    // 超えては落ち着く (2 秒以上あく) を繰り返す演出は、続いているとみなさない
+    var bursty = try mk.tool(a, "{\"name\":\"bot\",\"password\":\"x\",\"rate_per_sec\":5,\"burst\":5}");
+    defer bursty.parsed.deinit();
+    var round: i64 = 0;
+    while (round < 10) : (round += 1) {
+        const base = round * 4000;
+        for (0..12) |_| try std.testing.expect(switch (bursty.decide(base)) {
+            .ok, .warn => true,
+            else => false,
+        });
+    }
+
+    var p = try mk.tool(a, "{\"name\":\"bot\",\"password\":\"x\",\"on_excess\":\"pause\"}");
+    defer p.parsed.deinit();
+    try std.testing.expect(p.pausesAtLimit());
+    for (0..20) |_| _ = p.take(0); // 使い切る
+    try std.testing.expectEqual(Tool.Decision.pause_at_limit, p.decide(0));
+}
+
+test "シーンやソースを消す操作は、learn モードでも通さない (#85)" {
+    try std.testing.expect(isAlwaysAsk("RemoveScene"));
+    try std.testing.expect(isAlwaysAsk("RemoveInput"));
 }

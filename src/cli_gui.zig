@@ -333,6 +333,7 @@ fn handleConn(p: *Panel, conn: std.net.Server.Connection) void {
     if (post and eq(u8, req.path, "/api/start")) return apiStart(p, a, conn.stream);
     if (post and eq(u8, req.path, "/api/stop")) return apiStop(p, a, conn.stream);
     if (post and eq(u8, req.path, "/api/obs")) return apiObs(a, conn.stream, req);
+    if (post and eq(u8, req.path, "/api/wrap")) return apiWrap(a, conn.stream, req);
     respond(conn.stream, 404, "Not Found", "text/plain", "not found");
 }
 
@@ -484,6 +485,21 @@ fn apiObs(a: std.mem.Allocator, stream: std.net.Stream, req: Req) void {
     quick.applyObsLock(a, plan, b.lock) catch return fail(a, stream, "OBS の設定を書けませんでした");
     std.debug.print("weave gui: OBS を{s}しました\n", .{if (b.lock) "ロック" else "ロック解除"});
     respondJson(a, stream, .{ .ok = true, .locked = b.lock });
+}
+
+/// ラップしたツールの宣言を変える (#85): {name, on_excess: "warn"|"pause"} か {name, rate: 回数}。
+/// 起動中の WEAVE はファイルの更新に気づいて読み直すので、起動し直さなくてよい
+fn apiWrap(a: std.mem.Allocator, stream: std.net.Stream, req: Req) void {
+    const B = struct { name: []const u8, on_excess: ?[]const u8 = null, rate: ?u32 = null };
+    const b = std.json.parseFromSliceLeaky(B, a, req.body, .{ .ignore_unknown_fields = true }) catch return fail(a, stream, "形式が違います");
+    const res = if (b.on_excess) |m| quick.setWrapOnExcess(a, b.name, m) else if (b.rate) |r| quick.setWrapRate(a, b.name, r) else return fail(a, stream, "形式が違います");
+    res catch |err| return fail(a, stream, switch (err) {
+        error.BadName, error.NotWrapped => "ラップしたツールにありません",
+        error.BadValue => "値が違います",
+        else => "宣言を書けませんでした",
+    });
+    std.debug.print("weave gui: '{s}' の宣言を変えました ({s})\n", .{ b.name, req.body });
+    respondJson(a, stream, .{ .ok = true });
 }
 
 // ------------------------------------------------------------------
