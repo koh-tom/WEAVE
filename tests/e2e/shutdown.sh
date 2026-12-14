@@ -26,7 +26,11 @@ for i in $(seq 1 "$ROUNDS"); do
     if [ "$ok" != 1 ]; then echo "FAIL: round $i SIG$sig: did not exit within 2 s"; kill -9 "$W" 2>/dev/null || true; fail=1; continue; fi
     set +e; wait "$W"; rc=$?; set -e
     if [ "$rc" != 0 ]; then echo "FAIL: round $i SIG$sig: exit code $rc"; fail=1; fi
-    if grep -qE "panic|Segmentation|leaked|Deadlock" "$LOG"; then echo "FAIL: round $i SIG$sig: $(grep -m1 -E 'panic|Segmentation|leaked|Deadlock' "$LOG")"; fail=1; fi
+    if grep -qE "panic|Segmentation|leaked|Deadlock" "$LOG"; then
+      echo "FAIL: round $i SIG$sig: $(grep -m1 -E 'panic|Segmentation|leaked|Deadlock' "$LOG")"
+      grep -m1 -A30 -E "panic|Segmentation|leaked|Deadlock" "$LOG" | sed 's/^/    /' # どこで確保したか (原因を追えるように)
+      fail=1
+    fi
   done
 done
 [ "$fail" = 0 ] || exit 1
