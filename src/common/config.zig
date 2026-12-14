@@ -36,6 +36,10 @@ pub const Config = struct {
     gate_port: u16 = 4456,
     wrap_dir: []const u8 = ".weave/wrap",
     no_gate: bool = false,
+    /// VTube Studio を操作するツールの待ち受け (VtsGate, #82)。.weave/vts/*.json があるときだけ開く
+    vts_gate_port: u16 = 8002,
+    vts_port: u16 = 8001,
+    vts_dir: []const u8 = ".weave/vts",
     /// OBS への送信セル (egress) を別の OS プロセス (weave-cell) で動かす (ADR-010 Level 2 段階 1)
     isolate_egress: bool = false,
     /// Wasm プラグインを 1 つずつ別の OS プロセス (weave-cell plugin) で動かす (ADR-010 段階 2)
@@ -126,6 +130,7 @@ pub const Config = struct {
         self.dashboard_dist = try allocator.dupe(u8, self.dashboard_dist);
         self.state_dir = try allocator.dupe(u8, self.state_dir);
         self.wrap_dir = try allocator.dupe(u8, self.wrap_dir);
+        self.vts_dir = try allocator.dupe(u8, self.vts_dir);
 
         // 1. 設定ファイルの読み込み (weave.json) - 任意
         if (std.fs.cwd().openFile("weave.json", .{})) |file| {
@@ -175,6 +180,12 @@ pub const Config = struct {
                 if (obj.get("mock_obs")) |v| self.mock_obs = v.bool;
                 if (obj.get("no_twitch")) |v| self.no_twitch = v.bool;
                 if (obj.get("gate_port")) |v| self.gate_port = @intCast(v.integer);
+                if (obj.get("vts_gate_port")) |v| self.vts_gate_port = @intCast(v.integer);
+                if (obj.get("vts_port")) |v| self.vts_port = @intCast(v.integer);
+                if (obj.get("vts_dir")) |v| {
+                    allocator.free(self.vts_dir);
+                    self.vts_dir = try allocator.dupe(u8, v.string);
+                }
                 if (obj.get("wrap_dir")) |v| {
                     allocator.free(self.wrap_dir);
                     self.wrap_dir = try allocator.dupe(u8, v.string);
@@ -491,6 +502,22 @@ pub const Config = struct {
                     allocator.free(self.wrap_dir);
                     self.wrap_dir = try allocator.dupe(u8, args[i]);
                 }
+            } else if (std.mem.eql(u8, arg, "--vts-gate-port")) {
+                if (i + 1 < args.len) {
+                    i += 1;
+                    self.vts_gate_port = try std.fmt.parseInt(u16, args[i], 10);
+                }
+            } else if (std.mem.eql(u8, arg, "--vts-port")) {
+                if (i + 1 < args.len) {
+                    i += 1;
+                    self.vts_port = try std.fmt.parseInt(u16, args[i], 10);
+                }
+            } else if (std.mem.eql(u8, arg, "--vts-dir")) {
+                if (i + 1 < args.len) {
+                    i += 1;
+                    allocator.free(self.vts_dir);
+                    self.vts_dir = try allocator.dupe(u8, args[i]);
+                }
             } else if (std.mem.eql(u8, arg, "--no-gate")) {
                 self.no_gate = true;
             } else if (std.mem.eql(u8, arg, "--mock-obs")) {
@@ -623,6 +650,7 @@ pub const Config = struct {
         allocator.free(self.dashboard_dist);
         allocator.free(self.state_dir);
         allocator.free(self.wrap_dir);
+        allocator.free(self.vts_dir);
         if (self.dashboard_token) |t| allocator.free(t);
         if (self.observer_token) |t| allocator.free(t);
         if (self.overlay_token) |t| allocator.free(t);
@@ -668,7 +696,10 @@ fn printHelp() void {
         \\  --real-obs            Use real OBS WebSocket client (default)
         \\  --gate-port <port>    Port for wrapped existing tools (ObsGate, default 4456; opens only if .weave/wrap/*.json exist)
         \\  --wrap-dir <dir>      Wrapped tool specs (default .weave/wrap)
-        \\  --no-gate             Do not open the ObsGate
+        \\  --no-gate             Do not open the ObsGate / VtsGate
+        \\  --vts-gate-port <port> Port for VTube Studio tools (VtsGate, default 8002; opens only if .weave/vts/*.json exist)
+        \\  --vts-port <port>     VTube Studio API port (default 8001)
+        \\  --vts-dir <dir>       VTube Studio tool specs (default .weave/vts)
         \\  --graph-interval <s> Full topology publish interval in seconds (default: 60)
         \\  --signature-mode <m> Plugin signature enforcement: off|warn|strict (default: off)
         \\  --trust-keys <path>  Trusted public keys file (default: .weave/trusted_keys)

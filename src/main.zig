@@ -19,6 +19,7 @@ const streamlabs = @import("builtin/streamlabs.zig");
 const Config = @import("common/config.zig").Config;
 const Snapshot = @import("core/snapshot.zig").Snapshot;
 const ObsGate = @import("builtin/obs_gate.zig").ObsGate;
+const VtsGate = @import("builtin/vts_gate.zig").VtsGate;
 
 fn runTwitch(t: *TwitchAdapter) void {
     t.run() catch |err| {
@@ -576,6 +577,26 @@ pub fn main() !void {
     }
     defer if (maybe_gate) |g| g.deinit();
 
+    // VTube Studio を操作するツール (VtsGate, #82)。.weave/vts/*.json があるときだけ VTube Studio のふりをして待ち受ける
+    var maybe_vts: ?*VtsGate = null;
+    if (!config.no_gate) {
+        maybe_vts = VtsGate.init(allocator, &core.bus, .{
+            .bind = config.bind,
+            .port = config.vts_gate_port,
+            .upstream_port = config.vts_port,
+            .dir = config.vts_dir,
+        }) catch |err| blk: {
+            log.warn("VtsGate: cannot load {s}: {any}", .{ config.vts_dir, err });
+            break :blk null;
+        };
+        if (maybe_vts) |g| g.start() catch |err| {
+            log.err("VtsGate: cannot listen on port {d}: {any}. Choose another with --vts-gate-port", .{ config.vts_gate_port, err });
+            g.deinit();
+            maybe_vts = null;
+        };
+    }
+    defer if (maybe_vts) |g| g.deinit();
+
     // 稼働状態の監視 (core.health.summary)。本来いるはずのノード = 起動時に指定したプラグイン + --expect
     const health = try HealthMonitor.create(allocator, &core.bus, &core.graph);
     {
@@ -677,6 +698,8 @@ test {
     _ = @import("core/health.zig");
     _ = @import("builtin/obs.zig");
     _ = @import("builtin/obs_gate.zig");
+    _ = @import("builtin/vts_gate.zig");
+    _ = @import("cli_vts.zig");
     _ = @import("builtin/streamelements.zig");
     _ = @import("builtin/streamlabs.zig");
     _ = @import("core/snapshot.zig");

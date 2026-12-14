@@ -102,6 +102,9 @@ jobs:
       - name: "E2E — incident history: stops, impacts, fixes and recoveries are kept and shown by weave history"
         run: ./tests/e2e/history.sh
 
+      - name: "E2E — VTube Studio tools through WEAVE (VtsGate): unknown plugins refused, learn → lock, face tracking never throttled"
+        run: ./tests/e2e/vts_gate.sh
+
       - name: "E2E — weave setup --lock-obs: wrapped tools cannot reach OBS directly with the old password"
         run: ./tests/e2e/obs_lock.sh
 
