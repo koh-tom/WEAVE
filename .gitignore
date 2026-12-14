@@ -2,6 +2,7 @@
 .zig-cache/
 zig-cache/
 zig-out/
+zig-out-release/
 zig-pkg/
 
 # Build Artifacts
