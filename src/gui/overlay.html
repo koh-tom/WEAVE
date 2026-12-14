@@ -23,7 +23,8 @@ const params = new URLSearchParams(location.search);
 const token = params.get("token") || "";
 const max = Math.max(1, Math.min(50, parseInt(params.get("max") || "8", 10) || 8));
 const list = document.getElementById("list");
-history.replaceState(null, "", location.pathname); // トークンを URL から消す
+// URL のトークンは消さない: OBS のブラウザソースの「再読み込み」は今の URL を開き直すので、消すと繋がらなくなる
+// (URL は OBS の設定にもともと残っている。オーバーレイ用のトークンで届くのはチャットの文字だけ)
 
 function add(m) {
   const line = document.createElement("div");
