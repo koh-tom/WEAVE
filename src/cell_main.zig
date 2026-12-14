@@ -316,6 +316,8 @@ fn pluginMain(debug_allocator: std.mem.Allocator, args: []const [:0]u8) !void {
     // 段階 3: 読み込み・スレッド作成・購読が終わったので、必要なシステムコールだけに絞る。
     // 以後 open / socket / execve などを呼ぶとこのプロセスは SIGSYS で終わり、Core はそれを障害として扱う
     if (sandbox_on) {
+        // 作ったスレッドが全部走り出してから掛ける (走り出すときの呼び出しがフィルタの後になると殺される: #68)
+        bus.waitCellsStarted(5000) catch log.warn("weave-cell: cell threads did not start in time; applying seccomp anyway", .{});
         if (sandbox.applySeccomp()) |_| {
             log.info("weave-cell: '{s}' sandboxed (seccomp allowlist{s})", .{ meta.manifest_parsed.value.name, "" });
         } else |err| log.warn("weave-cell: seccomp not applied ({any})", .{err});
