@@ -42,6 +42,7 @@ fn usage() void {
         \\  weave setup                             OBS の設定を読んでつながるか確かめる (配信者向け・最初に 1 回)
         \\  weave setup --lock-obs | --unlock-obs  OBS のパスワードを WEAVE だけが知る値にする (ツールの直結をふさぐ) / 戻す
         \\  weave wrap add <name>                   いま使っている OBS 連携ツールを WEAVE の下に置く (接続先を変えるだけ)
+        \\  weave vts add <name> --plugin "<名前>"  VTube Studio を操作するツールを WEAVE の下に置く (ポートを 8002 に変えるだけ)
         \\  weave dev <name>                        プラグインをビルドして起動し、保存するたびに作り直す (開発者向け)
         \\
         \\  weave run [options] [plugin.wasm ...]   Core を起動
@@ -850,6 +851,7 @@ fn realMain() !void {
     if (std.mem.eql(u8, cmd, "doctor")) return cmdDoctor(allocator);
     if (std.mem.eql(u8, cmd, "setup")) return quick.cmdSetup(allocator, rest);
     if (std.mem.eql(u8, cmd, "wrap")) return quick.cmdWrap(allocator, rest);
+    if (std.mem.eql(u8, cmd, "vts")) return @import("cli_vts.zig").cmdVts(allocator, rest);
     if (std.mem.eql(u8, cmd, "dev")) return quick.cmdDev(allocator, rest);
     if (std.mem.eql(u8, cmd, "init")) return cmdInit(allocator, rest);
     if (std.mem.eql(u8, cmd, "add")) return cmdAdd(allocator, rest);

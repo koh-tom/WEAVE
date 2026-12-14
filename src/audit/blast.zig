@@ -56,6 +56,7 @@ pub const Importance = enum {
 
 pub fn classify(topic_pattern: []const u8) Importance {
     if (std.mem.startsWith(u8, topic_pattern, "core.obs.request")) return .control;
+    if (std.mem.startsWith(u8, topic_pattern, "core.vts.request")) return .control;
     if (std.mem.startsWith(u8, topic_pattern, "ext.twitch.chat")) return .pii;
     if (std.mem.startsWith(u8, topic_pattern, "core.obs.event")) return .telemetry;
     if (std.mem.startsWith(u8, topic_pattern, "core.node.metrics")) return .telemetry;
@@ -129,6 +130,17 @@ pub fn builtinNodes(allocator: std.mem.Allocator) ![]Node {
         .sink_desc = "OBS を操作 (シーン切替・ソース表示など配信画面に作用)",
         .pub_patterns = obs_pub,
         .sub_patterns = obs_sub,
+    });
+
+    // VTube Studio (VtsGate, #82)。ラップしたツールが core.vts.request.* を出す
+    try list.append(allocator, .{
+        .name = "VtsEgress",
+        .kind = "native",
+        .cell = "egress",
+        .is_sink = true,
+        .sink_desc = "VTube Studio を操作 (表情・ホットキー・アイテムなどアバターに作用)",
+        .pub_patterns = try allocator.dupe([]const u8, &.{}),
+        .sub_patterns = try allocator.dupe([]const u8, &.{"core.vts.request.*"}),
     });
 
     return list.toOwnedSlice(allocator);

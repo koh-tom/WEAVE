@@ -9,6 +9,7 @@ const blast = @import("audit/blast.zig");
 pub fn sinkLabel(node: []const u8) []const u8 {
     if (std.mem.eql(u8, node, "ObsEgress")) return "OBS (配信画面)";
     if (std.mem.eql(u8, node, "TwitchAdapter")) return "Twitch (チャット)";
+    if (std.mem.eql(u8, node, "VtsEgress")) return "VTube Studio (アバター)";
     return node;
 }
 
