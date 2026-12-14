@@ -72,6 +72,8 @@
   <button id="btn-restart">再起動する</button>
   <button id="btn-stop">止める</button>
   <span class="sep">|</span>
+  <label><input type="checkbox" id="snd"> 問題が増えたら音で知らせる</label>
+  <span class="sep">|</span>
   <span class="msg" id="msg"></span>
   <span class="dim mono" id="where"></span>
 </div>
@@ -158,6 +160,39 @@ const VERDICT = {
 };
 const WEIGHT = { strong: ["bad", "強い権限"], sensitive: ["warn", "要注意"], normal: ["dim", ""] };
 
+// ---------------------------------------------------------------- 音で知らせる (#84)
+// 問題の件数が増えたときだけ 1 回鳴らす。音のファイルは使わず、その場で短い 2 音を作る。
+// ブラウザはクリックの前に音を出させないので、チェックを入れたときに音を使えるようにする
+const sound = {
+  on: localStorage.getItem("weave.sound") === "1", ctx: null, last: null,
+  enable(on) {
+    this.on = on;
+    localStorage.setItem("weave.sound", on ? "1" : "0");
+    if (on) { this.ctx = this.ctx || new AudioContext(); this.ctx.resume(); this.play(); }
+  },
+  play() {
+    if (!this.on) return;
+    this.ctx = this.ctx || new AudioContext();
+    const t = this.ctx.currentTime;
+    for (const [f, d] of [[880, 0], [660, 0.18]]) {
+      const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t + d);
+      g.gain.exponentialRampToValueAtTime(0.2, t + d + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.16);
+      o.connect(g).connect(this.ctx.destination);
+      o.start(t + d); o.stop(t + d + 0.17);
+    }
+  },
+  /** 問題の件数を渡す。前より増えたときだけ鳴る (最初の 1 回と、減ったときは鳴らない) */
+  count(n) {
+    if (this.last !== null && n > this.last) this.play();
+    this.last = n;
+  },
+};
+$("snd").checked = sound.on;
+$("snd").onchange = (e) => sound.enable(e.target.checked);
+
 // ---------------------------------------------------------------- 描画
 function render() {
   if (!S) return;
@@ -169,6 +204,8 @@ function render() {
   else if (h.overall === "warn") { ov = "動いています (確かめたほうがよい設定あり)"; cls = "warn"; }
   else { ov = `動いていますが、${(h.problems || []).length + (h.obs_problems || []).length} 件の問題があります`; cls = "bad"; }
   $("overall").textContent = ov; $("overall").className = cls;
+  if (S.running) sound.count((h.problems || []).length + (h.obs_problems || []).length);
+  else sound.last = null; // 止めている間は数えない (起動した直後の件数では鳴らさない)
   $("btn-start").disabled = busy || S.running || S.managed;
   $("btn-restart").disabled = busy || !S.managed || !S.running;
   $("btn-stop").disabled = busy || !S.managed;
