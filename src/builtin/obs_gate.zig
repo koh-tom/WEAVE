@@ -42,6 +42,9 @@ pub const Spec = struct {
     allow: [][]const u8 = &.{},
     /// learn モードで実際に使われた requestType
     learned: [][]const u8 = &.{},
+    /// learn モードのまま、このツールがつながった WEAVE の起動の回数 (= だいたい配信の回数)。
+    /// パネルが「十分に学習したのでロックしてよい」かを判断するのに使う (#86)
+    learn_sessions: u32 = 0,
     /// 1 秒あたりの操作数の上限 (平均)。瞬間的には burst まで許す
     rate_per_sec: f64 = 10,
     burst: f64 = 20,
@@ -121,6 +124,8 @@ const Tool = struct {
     spec_mtime: i128 = 0,
     node_id: u32,
     registered: bool = false,
+    /// この WEAVE の起動で learn_sessions を数えた
+    session_counted: bool = false,
     mutex: std.Thread.Mutex = .{},
     tokens: f64,
     /// 明らかな暴走を見分ける、上限の HARD_FACTOR 倍のバケツ
@@ -643,6 +648,14 @@ const Conn = struct {
             return error.UnknownTool;
         };
         self.tool = t;
+        // 学習モードでつながった起動の回数を数える (1 回の起動で 1 回だけ)
+        t.mutex.lock();
+        if (t.learning() and !t.session_counted) {
+            t.session_counted = true;
+            t.parsed.value.learn_sessions += 1;
+            gate.saveLearned(t);
+        }
+        t.mutex.unlock();
         const subs: i64 = if (d.object.get("eventSubscriptions")) |v| (if (v == .integer) v.integer else 1023) else 1023;
 
         // 本物の OBS へ

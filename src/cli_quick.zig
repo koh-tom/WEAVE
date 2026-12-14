@@ -49,15 +49,21 @@ fn weight(w: approval.Weight) []const u8 {
     };
 }
 
+/// 許す操作 1 つ ("SetInputSettings" / "SetInputSettings:OverlayText") を、配信者の言葉にする
+fn describeAllow(a: []const u8) struct { text: []const u8, target: ?[]const u8, weight: approval.Weight } {
+    const colon = std.mem.indexOfScalar(u8, a, ':');
+    const rt = if (colon) |c| a[0..c] else a;
+    var tb: [160]u8 = undefined;
+    const topic = std.fmt.bufPrint(&tb, "core.obs.request.{s}", .{rt}) catch rt;
+    const d = if (std.mem.startsWith(u8, rt, "Get")) approval.Description{ .text = "OBS の状態を読む", .weight = .normal } else approval.describePublish(topic);
+    return .{ .text = d.text, .target = if (colon) |c| a[c + 1 ..] else null, .weight = d.weight };
+}
+
 fn printAllow(out: *std.Io.Writer, allow: []const []const u8) !void {
     for (allow) |a| {
-        const colon = std.mem.indexOfScalar(u8, a, ':');
-        const rt = if (colon) |c| a[0..c] else a;
-        var tb: [160]u8 = undefined;
-        const topic = std.fmt.bufPrint(&tb, "core.obs.request.{s}", .{rt}) catch rt;
-        const d = if (std.mem.startsWith(u8, rt, "Get")) approval.Description{ .text = "OBS の状態を読む", .weight = .normal } else approval.describePublish(topic);
-        if (colon) |c| {
-            try out.print("    - {s} … 対象「{s}」だけ{s}\n", .{ d.text, a[c + 1 ..], weight(d.weight) });
+        const d = describeAllow(a);
+        if (d.target) |t| {
+            try out.print("    - {s} … 対象「{s}」だけ{s}\n", .{ d.text, t, weight(d.weight) });
         } else {
             try out.print("    - {s}  (どの対象でも){s}\n", .{ d.text, weight(d.weight) });
         }
@@ -245,6 +251,87 @@ fn wrapList(allocator: std.mem.Allocator) !void {
     try out.flush();
 }
 
+/// ロックしたときに許す操作: 今の allow に、学習モードで使った操作を足したもの
+fn lockedAllow(a: std.mem.Allocator, spec: gate.Spec) ![]const []const u8 {
+    var merged = std.ArrayListUnmanaged([]const u8){};
+    for (spec.allow) |x| try merged.append(a, x);
+    for (spec.learned) |x| {
+        if (!gate.matches(merged.items, x)) try merged.append(a, x);
+    }
+    return merged.toOwnedSlice(a);
+}
+
+/// パネルの「ラップしたツール」の 1 行 (#86)
+pub const WrapInfo = struct {
+    name: []const u8,
+    learning: bool,
+    /// 学習モードでつながった起動の回数
+    learn_sessions: u32,
+    /// ロックしたら許す操作 (学習モードなら、記録した操作。宣言どおりなら、今の allow)
+    allow: []const []const u8,
+    /// allow を配信者の言葉にしたもの (同じ順)
+    allow_text: []const []const u8,
+    rate_per_sec: f64,
+    /// 十分に学習したのでロックを勧める
+    ready: bool,
+};
+
+/// 学習モードで、この回数以上つながって記録があれば、ロックを勧める
+pub const LEARN_SESSIONS_ENOUGH: u32 = 3;
+
+/// .weave/wrap/*.json の一覧 (名前順)
+pub fn listWraps(a: std.mem.Allocator) ![]WrapInfo {
+    var out = std.ArrayListUnmanaged(WrapInfo){};
+    var dir = std.fs.cwd().openDir(WRAP_DIR, .{ .iterate = true }) catch return out.toOwnedSlice(a);
+    defer dir.close();
+    var it = dir.iterate();
+    while (try it.next()) |e| {
+        if (!std.mem.endsWith(u8, e.name, ".json")) continue;
+        const name = e.name[0 .. e.name.len - 5];
+        if (!validName(name)) continue;
+        const path = try std.fmt.allocPrint(a, "{s}/{s}", .{ WRAP_DIR, e.name });
+        const bytes = std.fs.cwd().readFileAlloc(a, path, 1 << 20) catch continue;
+        const spec = std.json.parseFromSliceLeaky(gate.Spec, a, bytes, .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch continue;
+        const learning = std.mem.eql(u8, spec.mode, "learn");
+        const allow = try lockedAllow(a, spec);
+        const texts = try a.alloc([]const u8, allow.len);
+        for (allow, 0..) |x, i| {
+            const d = describeAllow(x);
+            texts[i] = if (d.target) |t| try std.fmt.allocPrint(a, "{s} (「{s}」だけ)", .{ d.text, t }) else try std.fmt.allocPrint(a, "{s} (どの対象でも)", .{d.text});
+        }
+        try out.append(a, .{
+            .name = spec.name,
+            .learning = learning,
+            .learn_sessions = spec.learn_sessions,
+            .allow = allow,
+            .allow_text = texts,
+            .rate_per_sec = spec.rate_per_sec,
+            .ready = learning and allow.len > 0 and spec.learn_sessions >= LEARN_SESSIONS_ENOUGH,
+        });
+    }
+    std.mem.sort(WrapInfo, out.items, {}, struct {
+        fn lt(_: void, x: WrapInfo, y: WrapInfo) bool {
+            return std.mem.lessThan(u8, x.name, y.name);
+        }
+    }.lt);
+    return out.toOwnedSlice(a);
+}
+
+/// 学習モードで使った操作だけを許す宣言にする (weave wrap lock と同じ)。許すことになった操作の数を返す。
+/// expect_count を渡すと、画面で見せた数と違えば (見せた後に記録が増えた) 書き換えない
+pub fn lockWrap(allocator: std.mem.Allocator, name: []const u8, expect_count: ?usize) !usize {
+    if (!validName(name)) return error.BadName;
+    var sf = SpecFile.load(allocator, name) catch return error.NotWrapped;
+    defer sf.arena.deinit();
+    const allow = try lockedAllow(sf.arena.allocator(), sf.spec);
+    if (allow.len == 0) return error.NothingLearned;
+    if (expect_count) |n| if (n != allow.len) return error.Changed;
+    sf.spec.allow = @constCast(allow);
+    sf.spec.mode = "enforce";
+    try sf.save();
+    return allow.len;
+}
+
 fn wrapLock(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (args.len < 1) wrapUsage();
     const yes = args.len >= 2 and (std.mem.eql(u8, args[1], "--yes") or std.mem.eql(u8, args[1], "-y"));
@@ -258,10 +345,7 @@ fn wrapLock(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const out = &w.interface;
     const a = sf.arena.allocator();
     var merged = std.ArrayListUnmanaged([]const u8){};
-    for (sf.spec.allow) |x| try merged.append(a, x);
-    for (sf.spec.learned) |x| {
-        if (!gate.matches(merged.items, x)) try merged.append(a, x);
-    }
+    try merged.appendSlice(a, try lockedAllow(a, sf.spec));
     if (merged.items.len == 0) {
         try out.print("まだ操作の記録がありません。WEAVE を起動して、{s} を普段どおりに使ってみてください\n", .{sf.spec.name});
         return out.flush();
