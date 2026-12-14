@@ -109,6 +109,8 @@ pub fn cmdWrap(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (std.mem.eql(u8, sub, "show")) return wrapShow(allocator, rest);
     if (std.mem.eql(u8, sub, "lock")) return wrapLock(allocator, rest);
     if (std.mem.eql(u8, sub, "remove")) return wrapRemove(rest);
+    if (std.mem.eql(u8, sub, "rate")) return wrapRate(allocator, rest);
+    if (std.mem.eql(u8, sub, "on-excess")) return wrapOnExcess(allocator, rest);
     wrapUsage();
 }
 
@@ -121,6 +123,9 @@ fn wrapUsage() noreturn {
         \\  weave wrap show <name>           接続先とパスワードを表示
         \\  weave wrap lock <name>           学習モードで使った操作だけを許す宣言にする
         \\  weave wrap remove <name>         ラップをやめる
+        \\  weave wrap rate <name> <回数>    1 秒あたりの操作の目安を変える (演出で必要な速さを許す)
+        \\  weave wrap on-excess <name> warn|pause
+        \\                                   目安を超えたとき: warn = 知らせるだけ (3 倍を超えたら止める) / pause = すぐ止める
         \\
     , .{});
     std.process.exit(2);
@@ -273,6 +278,61 @@ fn wrapLock(allocator: std.mem.Allocator, args: []const []const u8) !void {
     try sf.save();
     try out.print("宣言にしました → {s}\n  起動中の WEAVE はすぐに読み直します (起動し直す必要はありません)\n", .{sf.path});
     try out.flush();
+}
+
+pub const WrapEditError = error{ BadName, NotWrapped, BadValue };
+
+/// 1 秒あたりの操作の目安を変える (瞬間的な上限 burst は、その 2 倍より小さければ 2 倍にする)。
+/// 起動中の WEAVE はファイルの更新に気づいて読み直す。パネルの「この速さを許す」からも呼ぶ
+pub fn setWrapRate(allocator: std.mem.Allocator, name: []const u8, rate: u32) !void {
+    if (!validName(name)) return error.BadName;
+    if (rate == 0 or rate > 1000) return error.BadValue;
+    var sf = SpecFile.load(allocator, name) catch return error.NotWrapped;
+    defer sf.arena.deinit();
+    sf.spec.rate_per_sec = @floatFromInt(rate);
+    sf.spec.burst = @max(sf.spec.burst, @as(f64, @floatFromInt(rate)) * 2);
+    try sf.save();
+}
+
+/// 目安を超えたときの扱いを変える ("warn" | "pause")。パネルの「超えたら止める」からも呼ぶ
+pub fn setWrapOnExcess(allocator: std.mem.Allocator, name: []const u8, mode: []const u8) !void {
+    if (!validName(name)) return error.BadName;
+    if (!std.mem.eql(u8, mode, "warn") and !std.mem.eql(u8, mode, "pause")) return error.BadValue;
+    var sf = SpecFile.load(allocator, name) catch return error.NotWrapped;
+    defer sf.arena.deinit();
+    sf.spec.on_excess = mode;
+    try sf.save();
+}
+
+fn wrapEditFailed(name: []const u8, err: anyerror) noreturn {
+    switch (err) {
+        error.NotWrapped, error.BadName => std.debug.print("weave wrap: '{s}' はラップしていません (weave wrap list)\n", .{name}),
+        else => std.debug.print("weave wrap: 書き換えられませんでした ({any})\n", .{err}),
+    }
+    std.process.exit(1);
+}
+
+fn wrapRate(allocator: std.mem.Allocator, args: []const []const u8) !void {
+    if (args.len < 2) wrapUsage();
+    const rate = std.fmt.parseInt(u32, args[1], 10) catch wrapUsage();
+    if (rate == 0 or rate > 1000) {
+        std.debug.print("weave wrap rate: 回数は 1〜1000 で指定してください\n", .{});
+        std.process.exit(2);
+    }
+    setWrapRate(allocator, args[0], rate) catch |err| wrapEditFailed(args[0], err);
+    std.debug.print("{s}: 1 秒に {d} 回までを目安にしました。起動中の WEAVE はすぐに読み直します\n", .{ args[0], rate });
+}
+
+fn wrapOnExcess(allocator: std.mem.Allocator, args: []const []const u8) !void {
+    if (args.len < 2) wrapUsage();
+    setWrapOnExcess(allocator, args[0], args[1]) catch |err| switch (err) {
+        error.BadValue => {
+            std.debug.print("weave wrap on-excess: warn か pause を指定してください\n", .{});
+            std.process.exit(2);
+        },
+        else => wrapEditFailed(args[0], err),
+    };
+    std.debug.print("{s}: 目安を超えたら{s}。起動中の WEAVE はすぐに読み直します\n", .{ args[0], if (std.mem.eql(u8, args[1], "pause")) "すぐ止めます" else "まず知らせます (3 倍を超えたら止めます)" });
 }
 
 fn wrapRemove(args: []const []const u8) !void {

@@ -25,6 +25,7 @@ const Health = struct {
     problems: []const struct { node: []const u8, status: []const u8, action: []const u8 = "" } = &.{},
     impacts: []const struct { node: []const u8, because: []const []const u8 = &.{} } = &.{},
     obs_problems: []const struct { plugin: []const u8, target: []const u8 = "", request: []const u8 = "", action: []const u8 = "" } = &.{},
+    rate_warnings: []const struct { node: []const u8, reason: []const u8 = "", peak_per_sec: u32 = 0, limit_per_sec: u32 = 0 } = &.{},
 };
 
 const Entry = struct {
@@ -124,6 +125,12 @@ pub fn suggest(a: std.mem.Allocator, in: Inputs) ![]Suggestion {
         for (h.obs_problems) |o| {
             try out.append(a, .{ .node = o.plugin, .why = try std.fmt.allocPrint(a, "{s} の {s} を OBS が断っています。{s}", .{ o.plugin, o.request, o.action }) });
         }
+        // 目安を超えたが、知らせるだけにしているラップしたツール (#85)。止めるか、その速さを許すかは人が決める
+        for (h.rate_warnings) |r| {
+            const allow = rateToAllow(r.peak_per_sec, r.limit_per_sec);
+            try out.append(a, .{ .node = r.node, .why = try std.fmt.allocPrint(a, "{s} が OBS を目安より速く操作しています: {s}。暴走なら「目安を超えたら止める」に、演出で必要な速さなら目安を上げます", .{ r.node, r.reason }), .commands = try cmds(a, .{ try std.fmt.allocPrint(a, "weave wrap on-excess {s} pause", .{r.node}), try std.fmt.allocPrint(a, "weave wrap rate {s} {d}", .{ r.node, allow }) }) });
+            try seen.put(a, r.node, {});
+        }
     }
 
     // 履歴: 直近 30 分に 3 回以上止まった / 拒否が続いている (いまは動いていても)
@@ -165,6 +172,12 @@ pub fn suggest(a: std.mem.Allocator, in: Inputs) ![]Suggestion {
 
     if (in.lock_advice) |adv| try out.append(a, .{ .node = "OBS", .why = adv, .commands = try cmds(a, .{"weave setup --lock-obs"}) });
     return out.toOwnedSlice(a);
+}
+
+/// 「この速さを許す」ときの新しい目安: 見えた速さより 2 割多く (今の目安よりは必ず大きく)
+pub fn rateToAllow(peak: u32, limit: u32) u32 {
+    const want = (peak * 6 + 4) / 5;
+    return @max(want, limit + 1);
 }
 
 pub fn print(out: *std.Io.Writer, running: bool, overall: []const u8, list: []const Suggestion) !void {
@@ -294,4 +307,24 @@ test "suggest: from history alone (WEAVE not running) — repeated stops, repeat
     }
     try std.testing.expect(saw_loop and saw_bot);
     try std.testing.expectEqualStrings("weave setup --lock-obs", list[2].commands[0]);
+}
+
+test "suggest: a wrapped tool over its rate → stop at the limit, or allow that speed (#85)" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const health =
+        \\{"overall":"warn","nodes":[{"name":"hype_bot","kind":"wrapped","status":"active"}],"problems":[],"impacts":[],"obs_problems":[],
+        \\ "rate_warnings":[{"node":"hype_bot","reason":"1 秒に 14 回の操作 (目安 10 回)","peak_per_sec":14,"limit_per_sec":10}]}
+    ;
+    const list = try suggest(a, .{ .health = health, .now_ms = 0, .exists = struct {
+        fn f(_: []const u8) bool {
+            return false;
+        }
+    }.f });
+    try std.testing.expectEqual(@as(usize, 1), list.len);
+    try std.testing.expect(std.mem.indexOf(u8, list[0].why, "1 秒に 14 回の操作") != null);
+    try std.testing.expectEqualStrings("weave wrap on-excess hype_bot pause", list[0].commands[0]);
+    try std.testing.expectEqualStrings("weave wrap rate hype_bot 17", list[0].commands[1]);
+    try std.testing.expectEqual(@as(u32, 11), rateToAllow(9, 10)); // 目安よりは必ず大きく
 }

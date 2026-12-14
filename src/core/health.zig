@@ -41,8 +41,12 @@ pub const HealthMonitor = struct {
     latency: ?Latency = null,
     /// ラップした既存ツール (ObsGate) を止めている理由。名前 → 理由 (core.wrap.status)
     wrap_reasons: std.StringHashMapUnmanaged([]u8) = .{},
+    /// 上限を超えたが、知らせるだけにしているラップしたツール (#85)。名前 → 知らせ
+    rate_warnings: std.StringArrayHashMapUnmanaged(RateWarning) = .{},
 
     const Latency = struct { p50_ms: f64 = 0, p99_ms: f64 = 0, max_ms: f64 = 0 };
+
+    const RateWarning = struct { reason: []u8, peak_per_sec: u32, limit_per_sec: u32 };
 
     const ObsProblem = struct {
         node_id: u32,
@@ -110,6 +114,11 @@ pub const HealthMonitor = struct {
             self.allocator.free(e.value_ptr.*);
         }
         self.wrap_reasons.deinit(self.allocator);
+        for (self.rate_warnings.keys(), self.rate_warnings.values()) |k, v| {
+            self.allocator.free(k);
+            self.allocator.free(v.reason);
+        }
+        self.rate_warnings.deinit(self.allocator);
         self.mutex.unlock();
         self.decl_arena.deinit();
         self.allocator.destroy(self);
@@ -173,7 +182,7 @@ pub const HealthMonitor = struct {
 
     /// ラップした既存ツールを止めた / 戻した (ObsGate)。止めている間は理由を「どうすれば」に出す
     pub fn noteWrap(self: *HealthMonitor, payload: []const u8) void {
-        const P = struct { name: []const u8 = "", state: []const u8 = "", reason: []const u8 = "" };
+        const P = struct { name: []const u8 = "", state: []const u8 = "", reason: []const u8 = "", peak_per_sec: u32 = 0, limit_per_sec: u32 = 0 };
         const parsed = std.json.parseFromSlice(P, self.allocator, payload, .{ .ignore_unknown_fields = true }) catch return;
         defer parsed.deinit();
         const v = parsed.value;
@@ -183,6 +192,22 @@ pub const HealthMonitor = struct {
         if (self.wrap_reasons.fetchRemove(v.name)) |old| {
             a.free(old.key);
             a.free(old.value);
+        }
+        if (self.rate_warnings.fetchOrderedRemove(v.name)) |old| {
+            a.free(old.key);
+            a.free(old.value.reason);
+        }
+        if (std.mem.eql(u8, v.state, "warning")) {
+            const k = a.dupe(u8, v.name) catch return;
+            const r = a.dupe(u8, v.reason) catch {
+                a.free(k);
+                return;
+            };
+            self.rate_warnings.put(a, k, .{ .reason = r, .peak_per_sec = v.peak_per_sec, .limit_per_sec = v.limit_per_sec }) catch {
+                a.free(k);
+                a.free(r);
+            };
+            return;
         }
         if (!std.mem.eql(u8, v.state, "quarantined")) return;
         const k = a.dupe(u8, v.name) catch return;
@@ -405,7 +430,11 @@ pub const HealthMonitor = struct {
             obs[i] = .{ .plugin = plugin, .request = o.request, .target = o.target, .target_kind = o.target_kind, .code = o.code, .comment = o.comment, .suggestion = o.suggestion, .count = o.count, .ts = o.ts, .action = action };
         }
 
-        const overall: []const u8 = if (problems.items.len > 0 or report.sinks_stopped.len > 0 or obs.len > 0) "trouble" else if (warns.len > 0) "warn" else "ok";
+        const JRate = struct { node: []const u8, reason: []const u8, peak_per_sec: u32, limit_per_sec: u32 };
+        var rates = try arena.alloc(JRate, self.rate_warnings.count());
+        for (self.rate_warnings.keys(), self.rate_warnings.values(), 0..) |k, v, i| rates[i] = .{ .node = k, .reason = v.reason, .peak_per_sec = v.peak_per_sec, .limit_per_sec = v.limit_per_sec };
+
+        const overall: []const u8 = if (problems.items.len > 0 or report.sinks_stopped.len > 0 or obs.len > 0) "trouble" else if (warns.len > 0 or rates.len > 0) "warn" else "ok";
         try w.print("{f}", .{std.json.fmt(.{
             .overall = overall,
             .nodes = jnodes.items,
@@ -416,6 +445,7 @@ pub const HealthMonitor = struct {
             .warnings = warns,
             .recent = recent,
             .obs_problems = obs,
+            .rate_warnings = rates,
             .latency = self.latency,
         }, .{})});
     }
@@ -598,4 +628,33 @@ test "HealthMonitor: OBS refusing a name shows which plugin, the closest name, a
     out.clearRetainingCapacity();
     try hm.writeBody(arena_inst.allocator(), out.writer(arena_inst.allocator()));
     try std.testing.expect(std.mem.indexOf(u8, out.items, "\"obs_problems\":[]") != null);
+}
+
+test "HealthMonitor: a wrapped tool over its rate is a warning (not trouble), and clears when it calms down (#85)" {
+    const a = std.testing.allocator;
+    var bus = try event_bus.EventBus.init(a, 16);
+    defer bus.deinit();
+    bus.verbose = false;
+    var graph = SystemGraph.init(a);
+    defer graph.deinit();
+    graph.bus = &bus;
+    const hm = try HealthMonitor.create(a, &bus, &graph);
+    defer hm.destroy();
+    try graph.registerNodeIn(9001, "hype_bot", .wrapped, "wrapped.hype_bot");
+
+    hm.noteWrap("{\"name\":\"hype_bot\",\"state\":\"warning\",\"reason\":\"1 秒に 14 回の操作 (目安 10 回)\",\"peak_per_sec\":14,\"limit_per_sec\":10}");
+    hm.noteWrap("{\"name\":\"hype_bot\",\"state\":\"warning\",\"reason\":\"1 秒に 18 回の操作 (目安 10 回)\",\"peak_per_sec\":18,\"limit_per_sec\":10}");
+    var arena_inst = std.heap.ArenaAllocator.init(a);
+    defer arena_inst.deinit();
+    var out = std.ArrayListUnmanaged(u8){};
+    try hm.writeBody(arena_inst.allocator(), out.writer(arena_inst.allocator()));
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "\"overall\":\"warn\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "\"rate_warnings\":[{\"node\":\"hype_bot\",\"reason\":\"1 秒に 18 回の操作 (目安 10 回)\",\"peak_per_sec\":18,\"limit_per_sec\":10}]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "\"problems\":[]") != null);
+
+    hm.noteWrap("{\"name\":\"hype_bot\",\"state\":\"active\",\"reason\":\"操作の速さが目安の中に戻りました\"}");
+    out.clearRetainingCapacity();
+    try hm.writeBody(arena_inst.allocator(), out.writer(arena_inst.allocator()));
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "\"rate_warnings\":[]") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out.items, "\"overall\":\"ok\"") != null);
 }

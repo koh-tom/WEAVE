@@ -225,6 +225,8 @@ function buttonsFor(cmd) {
   }
   if (cmd.startsWith("weave history")) return [["これまでを見る", () => $("history").scrollIntoView()]];
   if (cmd === "weave setup --lock-obs") return [["OBS をロック…", () => obsLock(true)]];
+  if ((m = cmd.match(/^weave wrap on-excess (\S+) pause$/))) return [["目安を超えたら止める", () => act("/api/wrap", { name: m[1], on_excess: "pause" }, `${m[1]} は、これからは目安を超えたらすぐ止めます`)]];
+  if ((m = cmd.match(/^weave wrap rate (\S+) (\d+)$/))) return [[`1 秒に ${m[2]} 回まで許す`, () => act("/api/wrap", { name: m[1], rate: +m[2] }, `${m[1]} の目安を 1 秒に ${m[2]} 回にしました`)]];
   return null;
 }
 
