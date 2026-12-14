@@ -10,7 +10,7 @@
 const std = @import("std");
 const journal = @import("core/journal.zig");
 
-const Entry = struct {
+pub const Entry = struct {
     ts: i64 = 0,
     kind: []const u8 = "",
     node: []const u8 = "",
@@ -266,7 +266,7 @@ pub fn formatTime(buf: []u8, ts_ms: i64, tz: i64) []const u8 {
 
 /// ローカル時刻のずれ (秒)。TZ が "UTC" などの POSIX 形式ならそれを、無ければ /etc/localtime の末尾の
 /// POSIX TZ 文字列 (例: "JST-9") の標準時を使う。夏時間は扱わない (分からなければ UTC)
-fn localOffsetSeconds(allocator: std.mem.Allocator) i64 {
+pub fn localOffsetSeconds(allocator: std.mem.Allocator) i64 {
     if (std.posix.getenv("TZ")) |tz| {
         if (parsePosixOffset(tz)) |o| return o;
         const p = std.fmt.allocPrint(allocator, "/usr/share/zoneinfo/{s}", .{std.mem.trimLeft(u8, tz, ":")}) catch return 0;

@@ -108,6 +108,9 @@ jobs:
       - name: "E2E — weave suggest: next commands from the live state and the history (nothing is executed)"
         run: ./tests/e2e/suggest.sh
 
+      - name: "E2E — weave gui: start, see the state, approve with a permission removed, restart and stop from the panel"
+        run: ./tests/e2e/gui.sh
+
       - name: E2E — egress cell as a separate process survives kill -9 (ADR-010 stage 1)
         run: ./tests/e2e/egress_isolation.sh
 

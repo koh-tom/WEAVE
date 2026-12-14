@@ -43,6 +43,16 @@ kusa_node が OBS のオーバーレイを表示し、5 秒後に自動で消し
 ./weave wrap add streamerbot            # いま使っている OBS 連携ツールを WEAVE の下に置く (下を参照)
 ```
 
+**コマンドを打たずに使うなら `./weave gui`。** ブラウザで「WEAVE パネル」が開き、ボタンで次のことができます。
+
+- 起動・停止・起動し直す (`weave up` と同じ。承認したプラグインを起動し、落ちてもすぐ戻る)
+- いまの状態: 全体 (すべて動いている / N 個止まっている) と機能ごとの状態、そのせいで止まっているもの
+- 次にやること: `weave suggest` と同じ提案を理由つきで。「中身を見て承認する」「起動し直す」などのボタンになる (**押すのは人。WEAVE が勝手に直すことはしない**)
+- プラグインの承認: 権限を人の言葉で見て、使わせたくない権限のチェックを外してから承認する。乗っ取られたとき届く出口と署名も出る。取り消しもここで
+- 事故の履歴 (`weave history` と同じ)、OBS のロック / 解除、パネルから起動した WEAVE のログ
+
+パネルは `127.0.0.1` だけで待ち受け、起動ごとのトークン付き URL でしか操作できません (違う Host・Origin からの呼び出しは断る)。
+
 **既存ツールはそのまま使えます。** OBS を操作するツール (Streamer.bot の OBS 連携、Touch Portal、自作スクリプトなど) は、
 OBS の接続先を `127.0.0.1:4455` から **WEAVE の `127.0.0.1:4456`** に変え、`weave wrap add` が表示したパスワードを入れるだけで
 WEAVE の下に入ります (ツールの中身は変えません)。WEAVE は OBS のふりをして間に入り、要求を 1 つずつ確かめてから本物の OBS に渡します。
@@ -228,6 +238,7 @@ Host API v1 (Wasm から呼べる関数): `os_api_publish` / `os_api_subscribe` 
 | `weave add <plugin.wasm> [--yes]` | 権限を確かめて承認 (承認したものはプラグイン指定なしの `weave run` で起動) |
 | `weave add <plugin.wasm> --deny <権限>` / `--edit` | 一部の権限だけ外して承認 / 承認済みのものの外す権限を選び直す。外した権限は宣言にあっても使えない (使うと拒否して監査ログへ)。承認し直しても外したまま |
 | `weave list` / `weave remove <name>` | 承認したプラグインと今の状態 / 承認の取り消し |
+| `weave gui [--port 3040] [--no-open]` | コマンドなしで使う WEAVE パネルをブラウザで開く。起動・停止、状態、次の一手、承認 (権限を外す)、履歴、OBS のロック |
 | `weave suggest [--json]` | いまの状態 (動いていれば) と履歴から、次に打つコマンドを理由つきで提案する。**実行はしない**。`--json` は AI などに渡す用 |
 | `weave history [--since 10m] [--last N] [--json]` | 事故の履歴: 止まった・そのせいで止まったもの・直し方・戻った (止まっていた時間)・止めた理由を時系列で。配信の後の振り返り用 |
 | `weave setup` | OBS の WebSocket 設定を読み、つながるか確かめて `weave.json` に書く |
@@ -291,6 +302,7 @@ src/
 ├── api/host_api.zig      Wasm から呼ばれる Host API v1
 ├── builtin/              Twitch / OBS (状態の再適用) / StreamElements / Streamlabs / mock / Dashboard (自前 HTTP + WebSocket)
 ├── transport/            ws_proto (RFC 6455, wss は std の TLS + システム CA) / node_ws (リモートノード)
+├── cli_gui.zig + gui/    weave gui (WEAVE パネル: 埋め込みの 1 枚のページ + 小さな HTTP API)
 ├── security/signing.zig  署名とトラストストア
 └── audit/blast.zig       影響範囲の計算
 wasm-apps/                プラグイン (*.zig は自動でビルド) / SDK / OBS 互換 C shim

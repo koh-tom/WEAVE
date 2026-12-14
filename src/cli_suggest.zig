@@ -32,6 +32,7 @@ const Entry = struct {
     kind: []const u8 = "",
     node: []const u8 = "",
     event: []const u8 = "",
+    status: []const u8 = "",
     n: u32 = 1,
 };
 
@@ -133,6 +134,8 @@ pub fn suggest(a: std.mem.Allocator, in: Inputs) ![]Suggestion {
         const e = std.json.parseFromSliceLeaky(Entry, a, line, .{ .ignore_unknown_fields = true }) catch continue;
         if (e.ts < since or e.node.len == 0) continue;
         if (std.mem.eql(u8, e.kind, "down")) {
+            // 起動していない・承認待ちは「落ちた」ではない (起動し直すたびに数えると、繰り返し落ちているように見える)
+            if (std.mem.eql(u8, e.status, "missing") or std.mem.eql(u8, e.status, "approval_required")) continue;
             const g = try downs.getOrPut(a, e.node);
             g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
         } else if (std.mem.eql(u8, e.kind, "security") and std.mem.eql(u8, e.event, "limit_exceeded")) {
@@ -179,6 +182,31 @@ pub fn print(out: *std.Io.Writer, running: bool, overall: []const u8, list: []co
 
 pub fn printJson(out: *std.Io.Writer, running: bool, overall: []const u8, list: []const Suggestion) !void {
     try out.print("{f}\n", .{std.json.fmt(.{ .running = running, .overall = overall, .suggestions = list }, .{})});
+}
+
+pub const HealthMsg = struct { json: []const u8, overall: []const u8 };
+
+/// つないだ直後の WebSocket から、健康状態の最新値を 1 つ読む (保持されているので、つないだらすぐ届く)。
+/// 2 秒待って来なければ null
+pub fn readHealth(a: std.mem.Allocator, s: std.net.Stream) ?HealthMsg {
+    const ws = @import("transport/ws_proto.zig");
+    const tv = std.posix.timeval{ .sec = 2, .usec = 0 };
+    std.posix.setsockopt(s.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&tv)) catch {};
+    var tries: usize = 0;
+    while (tries < 200) : (tries += 1) {
+        const f = ws.readMessage(s, a, 16 << 20) catch return null;
+        if (f.opcode != .text) continue;
+        const M = struct { topic: []const u8 = "", payload: std.json.Value = .null };
+        const m = std.json.parseFromSliceLeaky(M, a, f.payload, .{ .ignore_unknown_fields = true }) catch continue;
+        if (!std.mem.eql(u8, m.topic, "core.health.summary") or m.payload != .object) continue;
+        const json = std.fmt.allocPrint(a, "{f}", .{std.json.fmt(m.payload, .{})}) catch return null;
+        var overall: []const u8 = "unknown";
+        if (m.payload.object.get("overall")) |o| if (o == .string) {
+            overall = o.string;
+        };
+        return .{ .json = json, .overall = overall };
+    }
+    return null;
 }
 
 /// 履歴を古い順に読む (ローテーション済みのぶんも)
@@ -245,6 +273,10 @@ test "suggest: from history alone (WEAVE not running) — repeated stops, repeat
         "{\"ts\":1000,\"kind\":\"down\",\"node\":\"old\",\"status\":\"missing\"}",
         "{\"ts\":1000,\"kind\":\"down\",\"node\":\"old\",\"status\":\"missing\"}",
         "{\"ts\":9300000,\"kind\":\"security\",\"event\":\"acl_denied\",\"node\":\"hype_bot\",\"n\":12}",
+        // 起動していない・承認待ちは、何度起動し直しても「落ちた」とは数えない
+        "{\"ts\":9400000,\"kind\":\"down\",\"node\":\"tool\",\"status\":\"missing\"}",
+        "{\"ts\":9500000,\"kind\":\"down\",\"node\":\"tool\",\"status\":\"missing\"}",
+        "{\"ts\":9600000,\"kind\":\"down\",\"node\":\"tool\",\"status\":\"approval_required\"}",
     };
     const list = try suggest(a, .{ .health = null, .history = &hist, .now_ms = now, .lock_advice = "lock it", .exists = onlyWrapFile });
     try std.testing.expectEqual(@as(usize, 3), list.len);
