@@ -5,161 +5,113 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WEAVE パネル</title>
 <style>
+  /* 素朴な業務ツールの見た目 (Inspector と同じ)。白地・黒文字・1px の罫線だけ。
+     角丸・影・アニメは使わない。色は状態の文字 (動作=緑 / 停止=赤 / 注意=橙) だけ */
   :root {
-    --bg: #f6f6f4; --panel: #ffffff; --ink: #1d1d1b; --sub: #6b6b66; --line: #e2e2dc;
-    --ok: #1f7a4d; --ok-bg: #e6f4ec; --bad: #b42318; --bad-bg: #fdecea; --warn: #9a6700; --warn-bg: #fff6dd;
-    --off: #6b6b66; --off-bg: #eeeeea; --accent: #2456c7; --accent-ink: #ffffff;
-    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --bg: #fff; --head: #eee; --line: #bbb; --line-soft: #ddd;
+    --t-hi: #111; --t-mid: #555; --t-lo: #888;
+    --ok: #1a7f37; --bad: #c62828; --warn: #a15c00;
+    --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
   }
   @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #151514; --panel: #1e1e1c; --ink: #ecece8; --sub: #a3a39c; --line: #33332f;
-      --ok: #5cc98f; --ok-bg: #173325; --bad: #ff8a7a; --bad-bg: #3a1a16; --warn: #e8b84a; --warn-bg: #352b12;
-      --off: #a3a39c; --off-bg: #2a2a27; --accent: #7aa2ff; --accent-ink: #10131a;
-    }
+    :root { --bg: #1b1b1b; --head: #2a2a2a; --line: #555; --line-soft: #3a3a3a; --t-hi: #e8e8e8; --t-mid: #aaa; --t-lo: #888; --ok: #5cbf7a; --bad: #ef6b6b; --warn: #e0a040; }
   }
-  * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.6 system-ui, -apple-system, "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", sans-serif; }
-  header { display: flex; align-items: center; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 5; }
-  header h1 { font-size: 17px; margin: 0; letter-spacing: .02em; }
-  header .where { color: var(--sub); font-size: 12px; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-  main { max-width: 1080px; margin: 0 auto; padding: 20px 24px 60px; display: grid; gap: 18px; }
-  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
-  section > h2 { font-size: 14px; margin: 0 0 10px; color: var(--sub); font-weight: 600; letter-spacing: .04em; display: flex; align-items: baseline; gap: 10px; }
-  section > h2 .note { font-weight: 400; font-size: 12px; }
-  button { font: inherit; font-size: 14px; border-radius: 7px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); padding: 6px 14px; cursor: pointer; }
-  button:hover:not(:disabled) { border-color: var(--sub); }
-  button:disabled { opacity: .45; cursor: default; }
-  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
-  button.danger { color: var(--bad); }
-  button.big { font-size: 16px; padding: 10px 22px; }
-  code, .mono { font-family: var(--mono); font-size: 12.5px; }
+  * { box-sizing: border-box; border-radius: 0; box-shadow: none; }
+  html, body { margin: 0; background: var(--bg); color: var(--t-hi); font: 13px/1.5 var(--sans); }
+  code, .mono { font-family: var(--mono); font-size: 12px; }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); } .dim { color: var(--t-mid); }
+  b.bad, b.ok, b.warn { font-weight: 700; }
 
-  #banner { display: flex; align-items: center; gap: 18px; padding: 20px 22px; border-width: 2px; }
-  #banner .dot { width: 18px; height: 18px; border-radius: 50%; flex: none; }
-  #banner .text { flex: 1; }
-  #banner .title { font-size: 22px; font-weight: 700; line-height: 1.35; }
-  #banner .detail { color: var(--sub); margin-top: 2px; }
-  #banner.ok { border-color: var(--ok); } #banner.ok .dot { background: var(--ok); }
-  #banner.bad { border-color: var(--bad); background: var(--bad-bg); } #banner.bad .dot { background: var(--bad); }
-  #banner.warn { border-color: var(--warn); } #banner.warn .dot { background: var(--warn); }
-  #banner.off { border-color: var(--line); } #banner.off .dot { background: var(--off); }
+  .bar { display: flex; align-items: center; gap: 10px; padding: 6px 10px; border-bottom: 1px solid var(--line); background: var(--head); flex-wrap: wrap; }
+  .bar .name { font-weight: 700; }
+  .bar .sep { color: var(--t-lo); }
+  .bar .msg { flex: 1; min-width: 200px; }
+  main { padding: 10px; max-width: 1100px; }
 
-  .card { border: 1px solid var(--line); border-left: 4px solid var(--bad); border-radius: 8px; padding: 12px 14px; margin-top: 10px; }
-  .card.wait { border-left-color: var(--warn); }
-  .card .why { margin: 0 0 8px; }
-  .card .actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-  .card .cmds { margin-top: 8px; color: var(--sub); font-size: 12px; }
-  .chip { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; }
-  .copy { font-size: 12px; padding: 2px 8px; }
-  .empty { color: var(--sub); }
+  .panel { border: 1px solid var(--line); margin-bottom: 10px; }
+  .panel-h { display: flex; align-items: baseline; gap: 10px; padding: 3px 8px; background: var(--head); border-bottom: 1px solid var(--line); }
+  .panel-t { font-weight: 700; }
+  .panel-note { font-size: 11px; color: var(--t-mid); }
+  .panel-b { padding: 6px 8px; }
+  .panel-b.flush { padding: 0; }
 
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
-  .node { border: 1px solid var(--line); border-radius: 8px; padding: 9px 12px; }
-  .node .name { font-weight: 600; word-break: break-all; }
-  .node .meta { font-size: 12px; color: var(--sub); }
-  .node .st { font-size: 13px; font-weight: 600; }
-  .node.ok .st { color: var(--ok); } .node.bad { background: var(--bad-bg); border-color: var(--bad); } .node.bad .st { color: var(--bad); }
-  .node.warn { background: var(--warn-bg); } .node.warn .st { color: var(--warn); }
-  .impact { margin-top: 10px; font-size: 13px; }
-  .impact li { margin: 2px 0; }
+  table.tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+  table.tbl th, table.tbl td { border-bottom: 1px solid var(--line-soft); padding: 3px 8px; text-align: left; vertical-align: top; }
+  table.tbl th { background: var(--head); font-weight: 600; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table.tbl tr:last-child td { border-bottom: none; }
+  td.nw { white-space: nowrap; }
+  td.act { white-space: nowrap; text-align: right; }
+  .none { padding: 6px 8px; color: var(--t-mid); }
 
-  table { width: 100%; border-collapse: collapse; }
-  td, th { text-align: left; padding: 8px 6px; border-top: 1px solid var(--line); vertical-align: top; }
-  th { font-size: 12px; color: var(--sub); font-weight: 500; border-top: none; }
-  td .path { font-size: 11.5px; color: var(--sub); word-break: break-all; }
-  .tag { display: inline-block; font-size: 12px; border-radius: 5px; padding: 0 7px; margin: 1px 2px 1px 0; }
-  .tag.ok { background: var(--ok-bg); color: var(--ok); } .tag.bad { background: var(--bad-bg); color: var(--bad); }
-  .tag.warn { background: var(--warn-bg); color: var(--warn); } .tag.off { background: var(--off-bg); color: var(--off); }
-  .cands { margin-top: 14px; }
-  .cand-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 6px; margin-top: 8px; }
-  .cand { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 1px solid var(--line); border-radius: 7px; padding: 6px 10px; }
-  .cand button { font-size: 13px; padding: 4px 10px; flex: none; }
-  .row-actions { white-space: nowrap; text-align: right; }
+  button { font: inherit; font-size: 12.5px; padding: 1px 8px; border: 1px solid var(--line); background: var(--bg); color: var(--t-hi); cursor: pointer; }
+  button:hover:not(:disabled) { background: var(--head); }
+  button:disabled { color: var(--t-lo); cursor: default; }
 
-  pre { margin: 0; font-family: var(--mono); font-size: 12.5px; line-height: 1.55; white-space: pre-wrap; word-break: break-all; max-height: 360px; overflow: auto; }
-  pre .l-bad { color: var(--bad); } pre .l-ok { color: var(--ok); } pre .l-warn { color: var(--warn); } pre .l-sub { color: var(--sub); }
-  details summary { cursor: pointer; color: var(--sub); font-size: 14px; }
+  pre { margin: 0; padding: 6px 8px; font: 12px/1.5 var(--mono); white-space: pre-wrap; word-break: break-all; max-height: 320px; overflow: auto; }
+  details > summary { cursor: pointer; padding: 3px 8px; background: var(--head); font-weight: 700; }
+  details[open] > summary { border-bottom: 1px solid var(--line); }
 
-  dialog { border: 1px solid var(--line); border-radius: 12px; padding: 0; width: min(720px, 94vw); background: var(--panel); color: var(--ink); }
-  dialog::backdrop { background: rgba(0,0,0,.45); }
-  .dlg-head { padding: 16px 20px 10px; border-bottom: 1px solid var(--line); }
-  .dlg-head h3 { margin: 0; font-size: 18px; }
-  .dlg-body { padding: 12px 20px; max-height: 62vh; overflow: auto; }
-  .dlg-foot { padding: 12px 20px; border-top: 1px solid var(--line); display: flex; gap: 10px; justify-content: flex-end; align-items: center; }
-  .dlg-foot .hint { flex: 1; color: var(--sub); font-size: 12.5px; }
-  .perm { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); align-items: start; }
-  .perm .t { font-weight: 600; } .perm .topic { font-size: 11.5px; color: var(--sub); }
-  .perm.denied .t { text-decoration: line-through; color: var(--sub); }
-  .switch { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--sub); white-space: nowrap; padding-top: 2px; }
-  .switch input { width: 18px; height: 18px; accent-color: var(--accent); }
-  .group-label { margin: 12px 0 2px; font-size: 12px; color: var(--sub); font-weight: 600; }
-  .facts { margin: 12px 0 0; padding: 10px 12px; border-radius: 8px; background: var(--off-bg); font-size: 13.5px; }
-
-  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 9px; display: none; gap: 12px; align-items: center; max-width: 90vw; z-index: 20; box-shadow: 0 6px 24px rgba(0,0,0,.25); }
-  #toast.show { display: flex; } #toast.err { background: var(--bad); color: #fff; }
-  #toast button { background: transparent; color: inherit; border-color: currentColor; }
-  #notoken { display: none; }
+  dialog { border: 1px solid var(--line); padding: 0; width: min(760px, 96vw); background: var(--bg); color: var(--t-hi); }
+  dialog::backdrop { background: rgba(0,0,0,.3); }
+  .dlg-b { max-height: 64vh; overflow: auto; }
+  .dlg-f { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-top: 1px solid var(--line); background: var(--head); }
+  .dlg-f .msg { flex: 1; font-size: 12px; }
+  tr.off td:not(:first-child) { color: var(--t-lo); text-decoration: line-through; }
+  #notoken { display: none; padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--bad); }
 </style>
 </head>
 <body>
-<header>
-  <h1>WEAVE パネル</h1>
-  <span class="where" id="where"></span>
-  <button id="btn-start" class="primary">起動する</button>
-  <button id="btn-restart">起動し直す</button>
-  <button id="btn-stop" class="danger">止める</button>
-</header>
+<div id="notoken">この URL では操作できません。ターミナルで <code>weave gui</code> を実行したときに出る URL (<code>#t=</code> 付き) を開いてください。</div>
+
+<div class="bar">
+  <span class="name">WEAVE パネル</span>
+  <span class="sep">|</span>
+  <span>状態: <b id="overall">-</b></span>
+  <button id="btn-start">起動</button>
+  <button id="btn-restart">再起動</button>
+  <button id="btn-stop">停止</button>
+  <span class="sep">|</span>
+  <span class="msg" id="msg"></span>
+  <span class="dim mono" id="where"></span>
+</div>
 
 <main>
-  <section id="notoken">
-    <h2>この URL では操作できません</h2>
-    <p>ターミナルで <code>weave gui</code> を実行したときに出る URL (<code>#t=</code> の付いたもの) を開いてください。</p>
-  </section>
+  <div class="panel">
+    <div class="panel-h"><span class="panel-t">要対応</span><span class="panel-note">提案のみ。ボタンを押すまで実行しません</span></div>
+    <div class="panel-b flush" id="todo"></div>
+  </div>
 
-  <section id="banner" class="off">
-    <div class="dot"></div>
-    <div class="text"><div class="title" id="banner-title">読み込み中…</div><div class="detail" id="banner-detail"></div></div>
-    <button id="banner-btn" class="primary big" style="display:none">起動する</button>
-  </section>
+  <div class="panel">
+    <div class="panel-h"><span class="panel-t">機能</span><span class="panel-note">止まっているものを上に</span></div>
+    <div class="panel-b flush" id="nodes"></div>
+  </div>
 
-  <section id="sec-suggest">
-    <h2>次にやること <span class="note">提案です。ボタンを押すまで何もしません</span></h2>
-    <div id="suggest"></div>
-  </section>
+  <div class="panel">
+    <div class="panel-h"><span class="panel-t">プラグイン</span><span class="panel-note">承認したものだけ起動します。変更は次の起動から</span></div>
+    <div class="panel-b flush" id="plugins"></div>
+  </div>
 
-  <section id="sec-nodes">
-    <h2>機能の状態 <span class="note">止まったものと、そのせいで止まったもの</span></h2>
-    <div id="nodes"></div>
-  </section>
+  <div class="panel">
+    <div class="panel-h"><span class="panel-t">OBS への直結</span></div>
+    <div class="panel-b" id="obs"></div>
+  </div>
 
-  <section id="sec-plugins">
-    <h2>プラグイン <span class="note">承認したものだけが起動します。承認の変更は次の起動から効きます</span></h2>
-    <div id="plugins"></div>
-  </section>
-
-  <section id="sec-obs">
-    <h2>OBS への直結</h2>
-    <div id="obs"></div>
-  </section>
-
-  <section id="sec-history">
-    <h2>事故の履歴 <span class="note">直近 40 件 (weave history と同じ)</span></h2>
+  <div class="panel">
+    <div class="panel-h"><span class="panel-t">履歴</span><span class="panel-note">直近 40 件 (weave history と同じ)</span></div>
     <pre id="history"></pre>
-  </section>
+  </div>
 
-  <section>
-    <details id="log-box"><summary>WEAVE のログ (パネルから起動したとき)</summary><pre id="log" style="margin-top:10px"></pre></details>
-  </section>
+  <div class="panel">
+    <details><summary>ログ (パネルから起動した WEAVE)</summary><pre id="log"></pre></details>
+  </div>
 </main>
 
 <dialog id="dlg">
-  <div class="dlg-head"><h3 id="dlg-title"></h3><div id="dlg-sub" style="color:var(--sub);font-size:13.5px;margin-top:2px"></div></div>
-  <div class="dlg-body" id="dlg-body"></div>
-  <div class="dlg-foot"><span class="hint" id="dlg-hint">外したい権限のチェックを外してから承認します</span><button id="dlg-cancel">やめる</button><button id="dlg-ok" class="primary">承認する</button></div>
+  <div class="panel-h"><span class="panel-t" id="dlg-title"></span><span class="panel-note mono" id="dlg-path"></span></div>
+  <div class="dlg-b" id="dlg-body"></div>
+  <div class="dlg-f"><span class="msg" id="dlg-msg"></span><button id="dlg-cancel">やめる</button><button id="dlg-ok"><b>承認</b></button></div>
 </dialog>
-
-<div id="toast"><span id="toast-text"></span><span id="toast-actions"></span></div>
 
 <script>
 "use strict";
@@ -172,8 +124,8 @@ const TOKEN = (() => {
 
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-let S = null;            // 最新の状態
-let busy = false;        // 起動・停止の最中
+let S = null;
+let busy = false;
 
 async function api(path, body) {
   const opt = { headers: { "X-WEAVE-Token": TOKEN || "" } };
@@ -183,175 +135,127 @@ async function api(path, body) {
   return r.json();
 }
 
-let toastTimer = null;
-function toast(text, { error = false, actions = [] } = {}) {
-  $("toast-text").textContent = text;
-  const box = $("toast-actions"); box.innerHTML = "";
-  for (const [label, fn] of actions) { const b = document.createElement("button"); b.textContent = label; b.onclick = () => { hideToast(); fn(); }; box.appendChild(b); }
-  $("toast").className = "show" + (error ? " err" : "");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, actions.length ? 12000 : 5000);
+// 最後の操作の結果は、上の行に時刻つきで残す (消えるお知らせにはしない)
+function say(text, cls = "") {
+  const t = new Date().toTimeString().slice(0, 8);
+  $("msg").innerHTML = `<span class="dim">${t}</span> <span class="${cls}">${esc(text)}</span>`;
 }
-function hideToast() { $("toast").className = ""; }
 
 // ---------------------------------------------------------------- 言葉
 const STATUS = {
-  missing: "起動していない", approval_required: "承認待ち", restarting: "作り直し中", quarantined: "何度も落ちたので止めている",
-  disconnected: "つながっていない", stopped: "止まった", degraded: "一部の入力が来ない", active: "動いている", idle: "待機中",
+  missing: "起動していない", approval_required: "承認待ち", restarting: "作り直し中", quarantined: "停止中 (何度も落ちた)",
+  disconnected: "未接続", stopped: "停止", degraded: "一部の入力なし", active: "動作中", idle: "待機",
 };
 const DOWN = new Set(["missing", "approval_required", "restarting", "quarantined", "disconnected", "stopped"]);
-const KIND = { wasm: "プラグイン", builtin: "内蔵", native: "内蔵", wrapped: "ラップしたツール", remote: "外部ノード", plugin: "プラグイン" };
+const KIND = { wasm: "プラグイン", plugin: "プラグイン", builtin: "内蔵", native: "内蔵", wrapped: "ラップ", remote: "外部" };
 const FILESTATE = {
-  ok: ["ok", "承認したときのまま"], updated: ["warn", "更新あり (権限は増えていない)"], permissions_increased: ["bad", "更新で権限が増えた → 起動しません"],
-  missing_file: ["bad", "ファイルがない"], no_path: ["off", "場所の記録なし"], bad_manifest: ["bad", "宣言が読めない"],
+  ok: ["ok", "承認済み"], updated: ["warn", "更新あり (権限は同じ)"], permissions_increased: ["bad", "権限が増えた (起動しない)"],
+  missing_file: ["bad", "ファイルなし"], no_path: ["dim", "場所の記録なし"], bad_manifest: ["bad", "宣言が読めない"],
 };
 const VERDICT = {
-  not_approved: "はじめて入れます。このプラグインができること:", updated: "コードが更新されました。権限は増えていません:",
-  permissions_increased: "更新で権限が増えました。★ が新しく求められている権限です:", approved: "承認済みです。外す権限を変えられます:",
+  not_approved: "初めて入れます", updated: "コードが更新されました (権限は増えていません)",
+  permissions_increased: "更新で権限が増えました (★ が新しい権限)", approved: "承認済み。外す権限を変えられます",
 };
-const WEIGHT = { strong: ["bad", "強い権限"], sensitive: ["warn", "要注意"], normal: null };
+const WEIGHT = { strong: ["bad", "強い"], sensitive: ["warn", "要注意"], normal: ["dim", ""] };
 
 // ---------------------------------------------------------------- 描画
 function render() {
   if (!S) return;
   $("where").textContent = S.cwd;
-  const running = S.running, managed = S.managed;
-  $("btn-start").disabled = busy || running || managed;
-  $("btn-stop").disabled = busy || !managed;
-  $("btn-restart").disabled = busy || !managed || !running;
-  $("btn-stop").title = running && !managed ? "パネルの外で起動した WEAVE は、起動したターミナルで止めてください" : "";
-  renderBanner(); renderSuggest(); renderNodes(); renderPlugins(); renderObs(); renderHistory(); renderLog();
+  const h = S.health;
+  let ov, cls;
+  if (!S.running) { ov = S.managed || busy ? "起動中…" : "停止"; cls = "dim"; }
+  else if (h.overall === "ok") { ov = "動作中 (問題なし)"; cls = "ok"; }
+  else if (h.overall === "warn") { ov = "動作中 (注意あり)"; cls = "warn"; }
+  else { ov = `動作中 (問題 ${(h.problems || []).length + (h.obs_problems || []).length} 件)`; cls = "bad"; }
+  $("overall").textContent = ov; $("overall").className = cls;
+  $("btn-start").disabled = busy || S.running || S.managed;
+  $("btn-restart").disabled = busy || !S.managed || !S.running;
+  $("btn-stop").disabled = busy || !S.managed;
+  $("btn-stop").title = S.running && !S.managed ? "パネルの外で起動した WEAVE は、起動したターミナルで止めてください" : "";
+  if (!S.running && !S.managed && S.last_exit && !$("msg").textContent) say(`前回: ${S.last_exit}`, "dim");
+  renderTodo(); renderNodes(); renderPlugins(); renderObs(); renderHistory(); renderLog();
 }
 
-function renderBanner() {
-  const b = $("banner"), h = S.health, btn = $("banner-btn");
-  btn.style.display = "none";
-  let cls, title, detail = "";
-  if (!S.running) {
-    cls = "off";
-    if (S.managed || busy) { title = "起動しています…"; detail = "数秒で状態が出ます"; }
-    else {
-      title = "WEAVE は止まっています";
-      detail = S.last_exit ? `前回: ${S.last_exit}` : "承認したプラグインと一緒に起動します";
-      if (S.connected) { title = "WEAVE につながりましたが、状態がまだ届いていません"; detail = ""; }
-      else { btn.style.display = ""; }
-    }
-  } else if (h.overall === "ok") {
-    cls = "ok"; title = "すべて動いています"; detail = `${(h.nodes || []).length} 個の機能が動いています`;
-  } else if (h.overall === "warn") {
-    cls = "warn"; title = "動いていますが、確かめたほうがよい設定があります"; detail = "下の「機能の状態」を見てください";
-  } else {
-    const n = (h.problems || []).length, m = (h.impacts || []).length, o = (h.obs_problems || []).length;
-    cls = "bad";
-    title = n ? `${n} 個止まっています` : (o ? "OBS に断られている操作があります" : "配信に届いていないものがあります");
-    detail = (m ? `そのせいで ${m} 個も止まっています。` : "") + "下の「次にやること」から直せます";
-  }
-  b.className = cls;
-  $("banner-title").textContent = title;
-  $("banner-detail").textContent = detail;
-}
-
-function actionButtons(cmd) {
-  // コマンドを、押せるボタンに置き換える (押すのは人)。置き換えられないものはコピーできるように出す
+// コマンドを、押せるボタンに置き換える。置き換えられないものはコマンドをそのまま出す
+function buttonsFor(cmd) {
   let m;
-  if ((m = cmd.match(/^weave add (.+)$/)) && !m[1].startsWith("<")) return [["中身を見て承認する", () => openApprove(m[1]), true]];
+  if ((m = cmd.match(/^weave add (.+)$/)) && !m[1].startsWith("<")) return [["承認…", () => openApprove(m[1])]];
   if (cmd === "weave up") {
-    if (!S.running && !S.managed) return [["起動する", start, true]];
-    if (S.managed) return [["起動し直す", restart, true]];
+    if (!S.running && !S.managed) return [["起動", start]];
+    if (S.managed) return [["再起動", restart]];
     return [];
   }
-  if (cmd.startsWith("weave history")) return [["履歴を見る", () => $("sec-history").scrollIntoView({ behavior: "smooth" }), false]];
-  if (cmd === "weave setup --lock-obs") return [["OBS をロックする…", () => obsLock(true), true]];
+  if (cmd.startsWith("weave history")) return [["履歴へ", () => $("history").scrollIntoView()]];
+  if (cmd === "weave setup --lock-obs") return [["OBS をロック…", () => obsLock(true)]];
   return null;
 }
 
-function renderSuggest() {
-  const box = $("suggest");
+function renderTodo() {
   const list = S.suggestions || [];
-  if (!list.length) { box.innerHTML = `<p class="empty">${S.running ? "いま直すものはありません" : "WEAVE が止まっているので、履歴と設定だけから見ています。直すものはありません"}</p>`; return; }
-  box.innerHTML = "";
-  for (const s of list) {
-    const card = document.createElement("div");
-    card.className = "card" + (s.commands.length ? "" : " wait");
-    card.innerHTML = `<p class="why">${esc(s.why)}</p><div class="actions"></div>` + (s.commands.length ? `<div class="cmds">コマンドでは: ${s.commands.map((c) => `<code>${esc(c)}</code>`).join(" → ")}</div>` : "");
-    const act = card.querySelector(".actions");
-    for (const c of s.commands) {
-      const btns = actionButtons(c);
-      if (btns === null) {
-        const chip = document.createElement("span"); chip.className = "chip";
-        chip.innerHTML = `<code>${esc(c)}</code>`;
-        const cp = document.createElement("button"); cp.className = "copy"; cp.textContent = "コピー";
-        cp.onclick = () => navigator.clipboard.writeText(c).then(() => toast("コピーしました。ターミナルに貼って実行します"));
-        chip.appendChild(cp); act.appendChild(chip);
-      } else for (const [label, fn, primary] of btns) {
-        const b = document.createElement("button"); b.textContent = label; if (primary) b.className = "primary"; b.onclick = fn; act.appendChild(b);
-      }
+  if (!list.length) { $("todo").innerHTML = `<div class="none">なし${S.running ? "" : " (停止中のため、履歴と設定だけで判断)"}</div>`; return; }
+  let html = `<table class="tbl"><tr><th>対象</th><th>内容</th><th>コマンド</th><th></th></tr>`;
+  list.forEach((s, i) => {
+    html += `<tr><td class="nw"><b>${esc(s.node)}</b></td><td>${esc(s.why)}</td><td class="mono dim">${s.commands.map(esc).join("<br>") || "-"}</td><td class="act" data-i="${i}"></td></tr>`;
+  });
+  $("todo").innerHTML = html + `</table>`;
+  $("todo").querySelectorAll("td.act").forEach((td) => {
+    for (const c of list[+td.dataset.i].commands) for (const [label, fn] of buttonsFor(c) || []) {
+      const b = document.createElement("button"); b.textContent = label; b.onclick = fn; b.disabled = busy; td.appendChild(b); td.append(" ");
     }
-    box.appendChild(card);
-  }
+  });
 }
 
 function renderNodes() {
-  const box = $("nodes"), h = S.health;
-  if (!S.running) { box.innerHTML = `<p class="empty">WEAVE が動いているときに出ます</p>`; return; }
+  const h = S.health;
+  if (!S.running) { $("nodes").innerHTML = `<div class="none">停止中</div>`; return; }
   const problems = Object.fromEntries((h.problems || []).map((p) => [p.node, p]));
   const impacted = Object.fromEntries((h.impacts || []).map((i) => [i.node, i]));
-  const nodes = [...(h.nodes || [])].sort((a, b) => (DOWN.has(b.status) - DOWN.has(a.status)) || (!!impacted[b.name] - !!impacted[a.name]) || a.name.localeCompare(b.name));
-  let html = `<div class="grid">`;
+  const rank = (n) => (DOWN.has(n.status) ? 0 : impacted[n.name] || n.status === "degraded" ? 1 : 2);
+  const nodes = [...(h.nodes || [])].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  let html = `<table class="tbl"><tr><th>名前</th><th>種類</th><th>状態</th><th>備考</th></tr>`;
   for (const n of nodes) {
-    const down = DOWN.has(n.status), imp = impacted[n.name];
-    const cls = down ? "bad" : (imp || n.status === "degraded") ? "warn" : "ok";
-    const st = down ? STATUS[n.status] || n.status : imp ? `止まっている (${esc(imp.because.join(", "))} のせい)` : STATUS[n.status] || n.status;
-    html += `<div class="node ${cls}"><div class="name">${esc(n.name)}</div><div class="meta">${esc(KIND[n.kind] || n.kind)}</div><div class="st">${esc(st)}</div>` +
-      (problems[n.name] ? `<div class="meta" style="margin-top:4px">${esc(problems[n.name].action)}</div>` : "") + `</div>`;
+    const imp = impacted[n.name];
+    let st, cls, note = "";
+    if (DOWN.has(n.status)) { st = STATUS[n.status] || n.status; cls = "bad"; note = problems[n.name]?.action || ""; }
+    else if (imp) { st = "止まっている"; cls = "warn"; note = `${imp.because.join(", ")} が止まっているため`; }
+    else { st = STATUS[n.status] || n.status; cls = n.status === "degraded" ? "warn" : "ok"; }
+    html += `<tr><td class="nw"><b>${esc(n.name)}</b></td><td class="nw dim">${esc(KIND[n.kind] || n.kind)}</td><td class="nw ${cls}">${esc(st)}</td><td>${esc(note)}</td></tr>`;
   }
-  html += `</div>`;
-  const extra = [];
-  for (const o of h.obs_problems || []) extra.push(`<li><b>${esc(o.plugin)}</b> の ${esc(o.request)}: ${esc(o.action)}${o.count > 1 ? ` (${o.count} 回)` : ""}</li>`);
-  for (const w of h.warnings || []) extra.push(`<li><b>${esc(w.node)}</b> の <code>${esc(w.topic)}</code> を出しているものがありません。もしかして <code>${esc(w.suggestion)}</code> (${esc(w.from)} が出しています)?</li>`);
-  if (extra.length) html += `<ul class="impact">${extra.join("")}</ul>`;
-  box.innerHTML = html;
+  for (const o of h.obs_problems || []) html += `<tr><td class="nw"><b>${esc(o.plugin)}</b></td><td class="nw dim">OBS</td><td class="nw bad">断られた${o.count > 1 ? ` ×${o.count}` : ""}</td><td>${esc(o.request)}: ${esc(o.action)}</td></tr>`;
+  for (const w of h.warnings || []) html += `<tr><td class="nw"><b>${esc(w.node)}</b></td><td class="nw dim">宣言</td><td class="nw warn">名前違い?</td><td><code>${esc(w.topic)}</code> を出すものがありません。<code>${esc(w.suggestion)}</code> (${esc(w.from)}) のことですか</td></tr>`;
+  $("nodes").innerHTML = html + `</table>`;
 }
 
-let candOpen = false;
 function renderPlugins() {
-  const box = $("plugins");
-  let html = "";
-  if (S.plugins.length) {
-    html += `<table><tr><th>承認したもの</th><th>状態</th><th>外している権限</th><th></th></tr>`;
-    for (const p of S.plugins) {
-      const [c, label] = FILESTATE[p.state] || ["off", p.state];
-      html += `<tr><td><b>${esc(p.name)}</b> <span class="mono" style="color:var(--sub)">${esc(p.version)}</span>${p.strong ? ` <span class="tag bad">強い権限 ${p.strong}</span>` : ""}<div class="path">${esc(p.path)}</div></td>` +
-        `<td><span class="tag ${c}">${esc(label)}</span></td>` +
-        `<td>${p.denied.length ? p.denied.map((d) => `<span class="tag off">✕ ${esc(d)}</span>`).join("") : `<span class="empty">なし</span>`}</td>` +
-        `<td class="row-actions">${p.path.endsWith(".wasm") && p.state !== "missing_file" ? `<button data-edit="${esc(p.path)}">権限を見直す</button> ` : ""}<button class="danger" data-remove="${esc(p.name)}">取り消す</button></td></tr>`;
-    }
-    html += `</table>`;
-  } else html += `<p class="empty">承認したプラグインはまだありません</p>`;
-  if (S.candidates.length) {
-    // 未承認のものは数が多くなりがちなので、小さく並べる (多いときは畳む)
-    const items = S.candidates.map((c) => `<div class="cand"><div><b>${esc(c.name)}</b><div class="path">${esc(c.path)}</div></div><button data-edit="${esc(c.path)}">中身を見る</button></div>`).join("");
-    const head = `まだ承認していないもの (${S.candidates.length})`;
-    html += S.candidates.length > 6
-      ? `<details class="cands" ${candOpen ? "open" : ""}><summary>${head}</summary><div class="cand-grid">${items}</div></details>`
-      : `<div class="cands"><div class="group-label">${head}</div><div class="cand-grid">${items}</div></div>`;
+  const rows = [];
+  for (const p of S.plugins) {
+    const [cls, label] = FILESTATE[p.state] || ["dim", p.state];
+    const rank = cls === "bad" ? 0 : cls === "warn" ? 1 : 2;
+    rows.push({ rank, html: `<tr><td class="nw"><b>${esc(p.name)}</b> <span class="dim">${esc(p.version)}</span></td><td class="nw ${cls}">${esc(label)}</td>` +
+      `<td>${p.denied.length ? p.denied.map((d) => `<code>✕ ${esc(d)}</code>`).join(" ") : `<span class="dim">-</span>`}${p.strong ? ` <span class="bad">強い権限 ${p.strong}</span>` : ""}</td>` +
+      `<td class="mono dim">${esc(p.path)}</td>` +
+      `<td class="act">${p.path.endsWith(".wasm") && p.state !== "missing_file" ? `<button data-edit="${esc(p.path)}">権限…</button> ` : ""}<button data-remove="${esc(p.name)}">取消</button></td></tr>` });
   }
-  box.innerHTML = html;
-  box.querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => openApprove(b.dataset.edit)));
-  box.querySelectorAll("[data-remove]").forEach((b) => (b.onclick = () => removePlugin(b.dataset.remove)));
-  const d = box.querySelector("details.cands");
-  if (d) d.ontoggle = () => (candOpen = d.open);
+  for (const c of S.candidates) {
+    rows.push({ rank: 3, html: `<tr><td class="nw"><b>${esc(c.name)}</b></td><td class="nw dim">未承認</td><td><span class="dim">-</span></td><td class="mono dim">${esc(c.path)}</td><td class="act"><button data-edit="${esc(c.path)}">承認…</button></td></tr>` });
+  }
+  if (!rows.length) { $("plugins").innerHTML = `<div class="none">プラグインが見つかりません</div>`; return; }
+  rows.sort((a, b) => a.rank - b.rank);
+  $("plugins").innerHTML = `<table class="tbl"><tr><th>名前</th><th>状態</th><th>外した権限</th><th>場所</th><th></th></tr>${rows.map((r) => r.html).join("")}</table>`;
+  $("plugins").querySelectorAll("[data-edit]").forEach((b) => (b.onclick = () => openApprove(b.dataset.edit)));
+  $("plugins").querySelectorAll("[data-remove]").forEach((b) => (b.onclick = () => removePlugin(b.dataset.remove)));
 }
 
 function renderObs() {
-  const o = S.obs, box = $("obs");
+  const o = S.obs;
   if (o.locked) {
-    box.innerHTML = `<p><span class="tag ok">ロック中</span> OBS (4455) のパスワードは WEAVE だけが知っています。ラップしたツールは WEAVE (4456) を通してしかつなげません。</p><button id="obs-unlock">ロックを解除する…</button>`;
-    $("obs-unlock").onclick = () => obsLock(false);
+    $("obs").innerHTML = `<span class="ok">ロック中</span> OBS (4455) のパスワードは WEAVE だけが知っています。 <button id="obs-btn">解除…</button>`;
+    $("obs-btn").onclick = () => obsLock(false);
   } else {
-    box.innerHTML = `<p>${o.advice ? `<span class="tag warn">素通りできます</span> ${esc(o.advice)}` : `<span class="tag off">ロックしていません</span> ラップしたツールを使うときは、OBS のパスワードを WEAVE だけが知る値に変えて、直結をふさげます。`}</p>` +
-      `<button id="obs-lock">OBS をロックする…</button> <span class="empty" style="font-size:12.5px">OBS を閉じてから押します</span>`;
-    $("obs-lock").onclick = () => obsLock(true);
+    $("obs").innerHTML = (o.advice ? `<span class="warn">素通りできる</span> ${esc(o.advice)}` : `<span class="dim">ロックしていない</span> ラップしたツールを使うなら、OBS のパスワードを WEAVE だけが知る値にできます (OBS を閉じてから)。`) +
+      ` <button id="obs-btn">ロック…</button>`;
+    $("obs-btn").onclick = () => obsLock(true);
   }
 }
 
@@ -361,9 +265,9 @@ function renderHistory() {
   lastHistory = S.history;
   const pre = $("history");
   const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 8;
-  if (!S.history.trim()) { pre.innerHTML = `<span class="l-sub">まだ記録はありません</span>`; return; }
+  if (!S.history.trim()) { pre.innerHTML = `<span class="dim">記録なし</span>`; return; }
   pre.innerHTML = S.history.split("\n").map((l) => {
-    const cls = /  (停止|拒否)  /.test(l) ? "l-bad" : /  (復帰|自動復帰|起動)  /.test(l) ? "l-ok" : /  (上限|状態)  /.test(l) ? "l-warn" : /^\s/.test(l) ? "l-sub" : "";
+    const cls = /  (停止|拒否)  /.test(l) ? "bad" : /  (復帰|自動復帰)  /.test(l) ? "ok" : /  (上限|状態)  /.test(l) ? "warn" : /^\s/.test(l) ? "dim" : "";
     return cls ? `<span class="${cls}">${esc(l)}</span>` : esc(l);
   }).join("\n");
   if (atBottom) pre.scrollTop = pre.scrollHeight;
@@ -373,85 +277,82 @@ let lastLog = null;
 function renderLog() {
   if (S.log === lastLog) return;
   lastLog = S.log;
-  const pre = $("log");
-  pre.textContent = (S.log || "(まだありません)").replace(/\x1b\[[0-9;]*m/g, "");
-  pre.scrollTop = pre.scrollHeight;
+  $("log").textContent = (S.log || "(なし)").replace(/\x1b\[[0-9;]*m/g, "");
+  $("log").scrollTop = $("log").scrollHeight;
 }
 
 // ---------------------------------------------------------------- 操作
 async function refresh() {
   try { S = await api("/api/state"); render(); }
-  catch (e) { if (e.message !== "token") { $("banner").className = "off"; $("banner-title").textContent = "パネルにつながりません"; $("banner-detail").textContent = "weave gui を実行したターミナルが閉じていないか確かめてください"; } }
+  catch (e) { if (e.message !== "token") { $("overall").textContent = "パネルに接続できない"; $("overall").className = "bad"; } }
 }
 
 async function act(path, body, okText) {
   busy = true; render();
   try {
     const r = await api(path, body);
-    if (!r.ok) { toast(r.error, { error: true }); return false; }
-    if (okText) toast(okText);
+    if (!r.ok) { say(r.error, "bad"); return false; }
+    if (okText) say(okText);
     return true;
   } finally { busy = false; await refresh(); }
 }
-const start = () => act("/api/start", {}, "WEAVE を起動しています");
-const stop = () => act("/api/stop", {}, "WEAVE を止めました");
-async function restart() { if (await act("/api/stop", {})) { await new Promise((r) => setTimeout(r, 300)); await act("/api/start", {}, "WEAVE を起動し直しています"); } }
+const start = () => act("/api/start", {}, "起動しました");
+const stop = () => act("/api/stop", {}, "停止しました");
+async function restart() { if (await act("/api/stop", {})) { await new Promise((r) => setTimeout(r, 300)); await act("/api/start", {}, "再起動しました"); } }
 
 async function removePlugin(name) {
-  if (!confirm(`${name} の承認を取り消しますか? 次の起動からは起動しません`)) return;
+  if (!confirm(`${name} の承認を取り消します。次の起動から起動しません。`)) return;
   await act("/api/remove", { name }, `${name} の承認を取り消しました`);
 }
 
 async function obsLock(lock) {
   const msg = lock
-    ? "OBS の WebSocket パスワードを、WEAVE だけが知る新しい値に変えます。\n\n・OBS に直接つなげるのは WEAVE だけになります\n・いま OBS に直接つないでいるツールはつながらなくなります (WEAVE の 4456 につなぎ直します)\n・元のパスワードは控えておき、いつでも戻せます\n・限界: OBS の設定ファイルを読みにいくツールまでは防げません\n\nOBS を閉じてから進めてください。変えますか?"
-    : "OBS の WebSocket パスワードを、ロックする前の値に戻しますか? (OBS を閉じてから)";
+    ? "OBS の WebSocket パスワードを、WEAVE だけが知る値に変えます。\n\n- OBS に直接つなげるのは WEAVE だけになります\n- 直接つないでいるツールはつながらなくなります (WEAVE の 4456 につなぎ直す)\n- 元のパスワードは控えておき、解除で戻せます\n- OBS の設定ファイルを読むツールまでは防げません\n\nOBS を閉じてから進めてください。"
+    : "OBS のパスワードを、ロック前の値に戻します (OBS を閉じてから)。";
   if (!confirm(msg)) return;
-  await act("/api/obs", { lock }, lock ? "OBS をロックしました。OBS を起動してから WEAVE を起動します" : "ロックを解除しました。OBS を起動し直すと効きます");
+  await act("/api/obs", { lock }, lock ? "OBS をロックしました (OBS を起動してから WEAVE を起動)" : "ロックを解除しました (OBS の再起動で反映)");
 }
 
 // ---------------------------------------------------------------- 承認ダイアログ
 let current = null;
 async function openApprove(path) {
   const r = await api("/api/plugin?path=" + encodeURIComponent(path));
-  if (!r.ok) { toast(r.error, { error: true }); return; }
+  if (!r.ok) { say(r.error, "bad"); return; }
   const p = r.plugin; current = p;
-  $("dlg-title").textContent = `${p.name} ${p.version}`;
-  $("dlg-sub").textContent = p.path;
-  let html = `<p style="margin:4px 0 0">${esc(VERDICT[p.verdict] || "")}</p>`;
-  let group = null;
+  $("dlg-title").textContent = `${p.name} ${p.version} — ${VERDICT[p.verdict] || ""}`;
+  $("dlg-path").textContent = p.path;
+  let html = `<table class="tbl"><tr><th>許可</th><th>区分</th><th>内容</th><th>重さ</th><th>トピック</th></tr>`;
   p.perms.forEach((x, i) => {
-    if (x.group !== group) { group = x.group; html += `<div class="group-label">${esc(group)}</div>`; }
-    const w = WEIGHT[x.weight];
-    html += `<label class="perm${x.denied ? " denied" : ""}" data-i="${i}"><span class="switch"><input type="checkbox" ${x.denied ? "" : "checked"} data-i="${i}">使わせる</span>` +
-      `<span><span class="t">${x.new ? "★ " : ""}${esc(x.text)}</span> ${w ? `<span class="tag ${w[0]}">${w[1]}</span>` : ""}<div class="topic mono">${esc(x.topic)}</div></span></label>`;
+    const [wc, wl] = WEIGHT[x.weight] || ["dim", ""];
+    html += `<tr class="${x.denied ? "off" : ""}"><td><input type="checkbox" data-i="${i}" ${x.denied ? "" : "checked"}></td><td class="nw">${esc(x.group)}</td>` +
+      `<td>${x.new ? "★ " : ""}${esc(x.text)}</td><td class="nw ${wc}">${wl}</td><td class="mono dim">${esc(x.topic)}</td></tr>`;
   });
-  if (!p.perms.length) html += `<p class="empty">権限の宣言はありません</p>`;
-  html += `<div class="facts"><div><b>乗っ取られた場合に届く外部の出口:</b> ${p.sinks.length ? esc(p.sinks.join(", ")) : "なし (配信や外部には影響しない)"}</div><div><b>署名:</b> ${esc(p.signature)}</div></div>`;
+  if (!p.perms.length) html += `<tr><td colspan="5" class="dim">権限の宣言なし</td></tr>`;
+  html += `</table><table class="tbl" style="border-top:1px solid var(--line)">` +
+    `<tr><th style="width:9em">乗っ取られたら</th><td>${p.sinks.length ? `届く出口: ${esc(p.sinks.join(", "))}` : "外部の出口には届かない"}</td></tr>` +
+    `<tr><th>署名</th><td>${esc(p.signature)}</td></tr></table>`;
   $("dlg-body").innerHTML = html;
-  $("dlg-body").querySelectorAll("input[type=checkbox]").forEach((cb) => (cb.onchange = () => { cb.closest(".perm").classList.toggle("denied", !cb.checked); updateHint(); }));
-  updateHint();
+  $("dlg-body").querySelectorAll("input[type=checkbox]").forEach((cb) => (cb.onchange = () => { cb.closest("tr").classList.toggle("off", !cb.checked); updateDlg(); }));
+  updateDlg();
   $("dlg").showModal();
 }
 function denied() {
   return [...$("dlg-body").querySelectorAll("input[type=checkbox]")].filter((cb) => !cb.checked).map((cb) => current.perms[+cb.dataset.i].topic);
 }
-function updateHint() {
+function updateDlg() {
   const n = denied().length;
-  $("dlg-hint").textContent = n ? `${n} 個の権限を外して承認します。宣言にあっても使わせず、使おうとしたら拒否して記録します` : "外したい権限のチェックを外してから承認します";
+  $("dlg-msg").innerHTML = n ? `<span class="warn">${n} 件を外して承認</span> <span class="dim">(使おうとしたら拒否して記録)</span>` : `<span class="dim">外す権限はチェックを外す</span>`;
 }
 $("dlg-cancel").onclick = () => $("dlg").close();
 $("dlg-ok").onclick = async () => {
   const deny = denied(), p = current;
   $("dlg").close();
-  const ok = await act("/api/approve", { path: p.path, deny, digest: p.digest });
-  if (!ok) return;
-  const actions = S && S.managed ? [["いま起動し直す", restart]] : (S && !S.running ? [["起動する", start]] : []);
-  toast(`${p.name} を承認しました${deny.length ? ` (${deny.length} 個外した)` : ""}。次の起動から効きます`, { actions });
+  if (!(await act("/api/approve", { path: p.path, deny, digest: p.digest }))) return;
+  const next = S && S.managed ? "。再起動で反映" : S && !S.running ? "。起動で反映" : "。次の起動で反映";
+  say(`${p.name} を承認しました${deny.length ? ` (${deny.length} 件外した)` : ""}${next}`, "ok");
 };
 
 $("btn-start").onclick = start;
-$("banner-btn").onclick = start;
 $("btn-stop").onclick = stop;
 $("btn-restart").onclick = restart;
 
