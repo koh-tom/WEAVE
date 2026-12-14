@@ -135,6 +135,10 @@ pub fn suggest(a: std.mem.Allocator, in: Inputs) ![]Suggestion {
         if (std.mem.eql(u8, e.kind, "down")) {
             const g = try downs.getOrPut(a, e.node);
             g.value_ptr.* = if (g.found_existing) g.value_ptr.* + 1 else 1;
+        } else if (std.mem.eql(u8, e.kind, "security") and std.mem.eql(u8, e.event, "limit_exceeded")) {
+            // 上限で止めるたびに作り直している。作り直しは速いと down として残らないので、これも 1 回と数える
+            const g = try downs.getOrPut(a, e.node);
+            g.value_ptr.* = (if (g.found_existing) g.value_ptr.* else 0) + e.n;
         } else if (std.mem.eql(u8, e.kind, "security") and std.mem.eql(u8, e.event, "acl_denied")) {
             const g = try denies.getOrPut(a, e.node);
             g.value_ptr.* = (if (g.found_existing) g.value_ptr.* else 0) + e.n;

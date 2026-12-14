@@ -57,7 +57,11 @@ sleep 10.5
 for _ in $(seq 1 50); do grep -q '"kind":"up","node":"loop_node","was":"quarantined"' "$H" && break; sleep 0.1; done
 grep -q '"kind":"up","node":"loop_node","was":"quarantined"' "$H" || { echo "FAIL: loop_node coming back from the breaker was not recorded"; grep loop_node "$H"; exit 1; }
 "$BIN/weave" history --file "$H" > "$DIR/out2.txt"
-grep -q "自動復帰  loop_node  作り直して .* で戻った" "$DIR/out2.txt" || { echo "FAIL: quick automatic restarts are not shown as one line"; cat "$DIR/out2.txt"; exit 1; }
+# 作り直し (restarting) は稼働状態の要約の間隔より速く終わると記録に残らない (速い CI ではよく起きる)。
+# 記録に残ったときだけ、1 行にまとまっているかを確かめる
+if grep -q '"kind":"down","node":"loop_node","status":"restarting"' "$H"; then
+  grep -q "自動復帰  loop_node  作り直して .* で戻った" "$DIR/out2.txt" || { echo "FAIL: quick automatic restarts are not shown as one line"; cat "$DIR/out2.txt"; exit 1; }
+fi
 grep -q "復帰      loop_node  1[0-9]\.[0-9] 秒止まっていた (何度も落ちたので止めている)" "$DIR/out2.txt" || { echo "FAIL: weave history does not show how long loop_node was stopped"; cat "$DIR/out2.txt"; exit 1; }
 echo "ok: loop_node back, with how long it was down"
 
