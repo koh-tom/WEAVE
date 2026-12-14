@@ -13,18 +13,53 @@
   li b { margin-right: .4em; }
   .why { color: #555; font-size: 12px; }
   #foot { padding: 4px 8px; color: #888; font-size: 11px; }
+  #foot label { color: #333; }
 </style>
 </head>
 <body>
 <div id="state" class="off">WEAVE: 接続しています…</div>
 <ul id="list"></ul>
-<div id="foot">直し方は WEAVE パネル (weave gui) で</div>
+<div id="foot"><label><input type="checkbox" id="snd"> 問題が増えたら音で知らせる</label><br>直し方は WEAVE パネル (weave gui) で</div>
 <script>
 "use strict";
 // 観測専用のトークンで繋ぐ (届くのは稼働状態だけ。チャットの本文などは届かない)。文字は textContent でだけ入れる
+// URL のトークンは消さない: OBS の「再読み込み」は今の URL を開き直すので、消すと繋がらなくなる
+// (URL は OBS の設定にもともと残っている。観測専用のトークンなので、届くのは稼働状態だけ)
 const token = new URLSearchParams(location.search).get("token") || "";
-history.replaceState(null, "", location.pathname);
 const $ = (id) => document.getElementById(id);
+// ---------------------------------------------------------------- 音で知らせる (#84)
+// 問題の件数が増えたときだけ 1 回鳴らす。音のファイルは使わず、その場で短い 2 音を作る。
+// ブラウザはクリックの前に音を出させないので、チェックを入れたときに音を使えるようにする
+const sound = {
+  on: localStorage.getItem("weave.sound") === "1", ctx: null, last: null,
+  enable(on) {
+    this.on = on;
+    localStorage.setItem("weave.sound", on ? "1" : "0");
+    if (on) { this.ctx = this.ctx || new AudioContext(); this.ctx.resume(); this.play(); }
+  },
+  play() {
+    if (!this.on) return;
+    this.ctx = this.ctx || new AudioContext();
+    const t = this.ctx.currentTime;
+    for (const [f, d] of [[880, 0], [660, 0.18]]) {
+      const o = this.ctx.createOscillator(), g = this.ctx.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t + d);
+      g.gain.exponentialRampToValueAtTime(0.2, t + d + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + d + 0.16);
+      o.connect(g).connect(this.ctx.destination);
+      o.start(t + d); o.stop(t + d + 0.17);
+    }
+  },
+  /** 問題の件数を渡す。前より増えたときだけ鳴る (最初の 1 回と、減ったときは鳴らない) */
+  count(n) {
+    if (this.last !== null && n > this.last) this.play();
+    this.last = n;
+  },
+};
+$("snd").checked = sound.on;
+$("snd").onchange = (e) => sound.enable(e.target.checked);
+
 const STATUS = {
   missing: "起動していない", approval_required: "承認待ち", restarting: "作り直し中", quarantined: "何度も落ちたので止めている",
   disconnected: "つながっていない", stopped: "止まった",
@@ -33,6 +68,7 @@ const STATUS = {
 function show(h) {
   const problems = h.problems || [], obs = h.obs_problems || [], impacts = h.impacts || [];
   const n = problems.length + obs.length;
+  sound.count(n);
   const st = $("state");
   if (h.overall === "ok") { st.className = "ok"; st.textContent = "WEAVE: すべて正常"; }
   else if (h.overall === "warn") { st.className = "warn"; st.textContent = "WEAVE: 動いています (確かめたい設定あり)"; }
@@ -61,6 +97,7 @@ function connect() {
     $("state").className = "off";
     $("state").textContent = "WEAVE: 止まっています (つながりません)";
     $("list").replaceChildren();
+    sound.last = null; // 繋がり直した直後の件数では鳴らさない
     setTimeout(connect, 2000);
   };
 }
