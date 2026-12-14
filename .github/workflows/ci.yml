@@ -146,3 +146,8 @@ jobs:
 
       - name: Impact audit (security + failure radius)
         run: ./zig-out/bin/weave-audit
+
+      - name: "Load — CPU and memory with 6 chat plugins, idle and at 30 chat messages/s (optimized build; table in the job summary)"
+        run: |
+          zig build -Doptimize=ReleaseSafe -p zig-out-release
+          WEAVE_BIN=zig-out-release/bin/WEAVE SOFT_CPU=1 ./scripts/load.sh 20 30
