@@ -8,6 +8,7 @@
 //! - 子から来てよいのは `core.obs.event.*` と `core.obs.link` だけ。それ以外は拒否して監査に残す
 //!   (強制点は Core。子プロセスは信頼しない)。子はソケットのパーミッション (0600) とトークンで確かめる。
 const std = @import("std");
+const platform = @import("../common/platform.zig");
 const event_bus = @import("event_bus.zig");
 const ws = @import("../transport/ws_proto.zig");
 const DesiredState = @import("../builtin/obs.zig").DesiredState;
@@ -71,6 +72,7 @@ pub const CellLink = struct {
     }
 
     pub fn start(self: *CellLink) !void {
+        if (platform.is_windows) return error.Unsupported; // 別プロセスへの隔離は Linux だけ (#108)
         if (std.fs.path.dirname(self.socket_path)) |d| try std.fs.cwd().makePath(d);
         std.fs.cwd().deleteFile(self.socket_path) catch {};
         const addr = try std.net.Address.initUnix(self.socket_path);
@@ -86,6 +88,7 @@ pub const CellLink = struct {
     }
 
     pub fn stop(self: *CellLink) void {
+        if (platform.is_windows) return; // 別プロセスへの隔離は Linux だけ (#108)
         if (!self.running.swap(false, .acq_rel)) return;
         const pid = self.child_pid.load(.acquire);
         if (pid > 0) std.posix.kill(pid, std.posix.SIG.TERM) catch {};
@@ -151,6 +154,7 @@ pub const CellLink = struct {
     /// 子を起動 → 接続を受ける → 名乗りを確かめる → 意図した状態を送り直す → 子からのイベントを流す。
     /// 子が切れたら (落ちた・kill された) 最初からやり直す
     fn supervise(self: *CellLink) void {
+        if (platform.is_windows) return; // 別プロセスへの隔離は Linux だけ (#108)
         var backoff_ms: u64 = 0;
         while (self.running.load(.acquire)) {
             if (backoff_ms > 0) std.Thread.sleep(backoff_ms * std.time.ns_per_ms);

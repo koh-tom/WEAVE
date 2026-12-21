@@ -8,6 +8,7 @@
 //!   weave dev <name>             プラグインをビルドして起動し、保存するたびに作り直す (開発者向け)
 
 const std = @import("std");
+const platform = @import("common/platform.zig");
 const ws = @import("transport/ws_proto.zig");
 const approval = @import("security/approval.zig");
 const gate = @import("builtin/obs_gate.zig");
@@ -735,7 +736,7 @@ fn lockObs(allocator: std.mem.Allocator, assume_yes: bool, lock: bool) !void {
 
 fn repoRoot(allocator: std.mem.Allocator) ![]const u8 {
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const exe_dir = try std.fs.selfExeDirPath(&dir_buf);
+    const exe_dir = try platform.selfExeDir(&dir_buf);
     // zig-out/bin → リポジトリ
     return std.fs.path.resolve(allocator, &.{ exe_dir, "..", ".." });
 }

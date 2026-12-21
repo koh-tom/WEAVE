@@ -17,6 +17,7 @@
 //! 接続先: --url ws://127.0.0.1:3030/ws (既定)  トークン: --token / WEAVE_DASHBOARD_TOKEN
 
 const std = @import("std");
+const platform = @import("common/platform.zig");
 const ws = @import("transport/ws_proto.zig");
 const pattern = @import("core/pattern.zig");
 const Manifest = @import("core/manifest.zig").Manifest;
@@ -73,12 +74,25 @@ fn usage() void {
 
 fn execSibling(allocator: std.mem.Allocator, name: []const u8, rest: []const []const u8, extra_first: ?[]const u8) !void {
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir = try std.fs.selfExeDirPath(&dir_buf);
-    const path = try std.fs.path.join(allocator, &.{ dir, name });
+    const dir = try platform.selfExeDir(&dir_buf);
+    const exe = if (@import("builtin").os.tag == .windows) try std.fmt.allocPrint(allocator, "{s}.exe", .{name}) else name;
+    const path = try std.fs.path.join(allocator, &.{ dir, exe });
     var argv: std.ArrayListUnmanaged([]const u8) = .{};
     try argv.append(allocator, path);
     if (extra_first) |e| try argv.append(allocator, e);
     try argv.appendSlice(allocator, rest);
+    if (@import("builtin").os.tag == .windows) {
+        // Windows には exec が無いので、子として起動して終わるのを待ち、同じ終了コードで終わる
+        var child = std.process.Child.init(argv.items, allocator);
+        const term = child.spawnAndWait() catch |err| {
+            std.debug.print("weave: failed to start {s}: {any}\n", .{ path, err });
+            return err;
+        };
+        std.process.exit(switch (term) {
+            .Exited => |c| c,
+            else => 1,
+        });
+    }
     const err = std.process.execv(allocator, argv.items);
     std.debug.print("weave: failed to exec {s}: {any}\n", .{ path, err });
     return err;
@@ -320,7 +334,7 @@ fn cmdDoctor(allocator: std.mem.Allocator) !void {
     std.debug.print("weave doctor\n\n", .{});
     var all = true;
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir = try std.fs.selfExeDirPath(&dir_buf);
+    const dir = try platform.selfExeDir(&dir_buf);
     for ([_][]const u8{ "WEAVE", "weave-audit", "weave-key", "weave-obs-sim" }) |b| {
         const p = try std.fs.path.join(allocator, &.{ dir, b });
         const ok = if (std.fs.cwd().access(p, .{})) |_| true else |_| false;
@@ -511,7 +525,7 @@ pub fn main() void {
 /// demo/run_<name>_demo.sh を実行する。リポジトリの位置は実行ファイル (zig-out/bin/weave) から辿る
 fn cmdDemo(allocator: std.mem.Allocator, rest: []const []const u8) !void {
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const bin_dir = try std.fs.selfExeDirPath(&dir_buf);
+    const bin_dir = try platform.selfExeDir(&dir_buf);
     const demo_dir = try std.fs.path.join(allocator, &.{ bin_dir, "..", "..", "demo" });
     if (rest.len == 0) {
         var dir = std.fs.cwd().openDir(demo_dir, .{ .iterate = true }) catch {
@@ -542,6 +556,10 @@ fn cmdDemo(allocator: std.mem.Allocator, rest: []const []const u8) !void {
         std.process.exit(2);
     };
     var argv: std.ArrayListUnmanaged([]const u8) = .{};
+    if (@import("builtin").os.tag == .windows) {
+        std.debug.print("weave demo: デモの台本は bash で書いてあるので、Windows では動きません (WSL か Linux で)\n", .{});
+        std.process.exit(2);
+    }
     try argv.appendSlice(allocator, &.{ "bash", script });
     try argv.appendSlice(allocator, rest[1..]);
     const err = std.process.execv(allocator, argv.items);

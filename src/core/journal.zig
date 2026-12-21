@@ -3,6 +3,7 @@
 //! path → path.1 → path.2 → path.3 と古くなり、path.3 より古いものは消える (current + KEEP 世代)。
 //! 配信 1 回 (数時間) ぶんは十分に残り、ディスクを食いつぶさない。
 const std = @import("std");
+const platform = @import("../common/platform.zig");
 
 pub const KEEP: usize = 3;
 pub const DEFAULT_MAX_BYTES: u64 = 5 * 1024 * 1024;
@@ -17,12 +18,11 @@ pub const RotatingFile = struct {
         self.mutex.lock();
         defer self.mutex.unlock();
         if (std.fs.path.dirname(self.path)) |dir| std.fs.cwd().makePath(dir) catch {};
-        const flags = std.posix.O{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true };
-        const fd = try std.posix.open(self.path, flags, 0o644);
-        defer std.posix.close(fd);
-        _ = try std.posix.write(fd, line);
-        const st = try std.posix.fstat(fd);
-        if (self.max_bytes > 0 and @as(u64, @intCast(st.size)) > self.max_bytes) self.rotateLocked();
+        const f = try platform.openAppend(self.path);
+        defer f.close();
+        try f.writeAll(line);
+        const size = try f.getEndPos();
+        if (self.max_bytes > 0 and size > self.max_bytes) self.rotateLocked();
     }
 
     fn rotateLocked(self: *RotatingFile) void {

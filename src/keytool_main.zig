@@ -215,8 +215,8 @@ fn writeFile(path: []const u8, content: []const u8) !void {
 fn writeFileMode(path: []const u8, content: []const u8, mode: std.fs.File.Mode) !void {
     const file = try std.fs.cwd().createFile(path, .{ .mode = mode });
     defer file.close();
-    // 既存ファイルを上書きした場合 createFile は mode を変えないので明示する
-    try file.chmod(mode);
+    // 既存ファイルを上書きした場合 createFile は mode を変えないので明示する (Windows にはこの権限の仕組みが無い)
+    if (!@import("builtin").os.tag.isDarwin() and @import("builtin").os.tag != .windows) try file.chmod(mode);
     try file.writeAll(content);
 }
 

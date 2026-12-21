@@ -1,4 +1,5 @@
 const std = @import("std");
+const platform = @import("../common/platform.zig");
 const event_bus = @import("../core/event_bus.zig");
 const log = @import("../common/log.zig");
 const DesiredState = @import("obs.zig").DesiredState;
@@ -132,18 +133,13 @@ pub const MockObsEgressNode = struct {
             self.mutex.lock();
             defer self.mutex.unlock();
 
-            const flags = std.posix.O{
-                .ACCMODE = .WRONLY,
-                .APPEND = true,
-                .CREAT = true,
-            };
-            const fd = try std.posix.open(self.filepath, flags, 0o644);
-            defer std.posix.close(fd);
+            const f = try platform.openAppend(self.filepath);
+            defer f.close();
 
-            _ = try std.posix.write(fd, line_list.items);
+            try f.writeAll(line_list.items);
             // 書いた時点を「送った」とみなす (fsync の待ちは本物の OBS への送信には無いので含めない)
             const t = std.time.microTimestamp();
-            try std.posix.fsync(fd);
+            try f.sync();
             break :blk t;
         };
         self.latency.onSentAt(self.bus, self.node_id, msg, sent_us);

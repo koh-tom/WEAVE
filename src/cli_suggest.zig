@@ -8,6 +8,7 @@
 //!   - 履歴 (.weave/history.jsonl): 直近 30 分に繰り返し止まっているもの、拒否が続いているラップしたツール
 //!   - 承認の記録 (.weave/approved.json): プラグインの wasm の場所 (コマンドにそのまま書けるように)
 const std = @import("std");
+const platform = @import("common/platform.zig");
 const approval = @import("security/approval.zig");
 const journal = @import("core/journal.zig");
 
@@ -203,8 +204,7 @@ pub const HealthMsg = struct { json: []const u8, overall: []const u8 };
 /// 2 秒待って来なければ null
 pub fn readHealth(a: std.mem.Allocator, s: std.net.Stream) ?HealthMsg {
     const ws = @import("transport/ws_proto.zig");
-    const tv = std.posix.timeval{ .sec = 2, .usec = 0 };
-    std.posix.setsockopt(s.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&tv)) catch {};
+    platform.setRecvTimeout(s.handle, 2000);
     var tries: usize = 0;
     while (tries < 200) : (tries += 1) {
         const f = ws.readMessage(s, a, 16 << 20) catch return null;

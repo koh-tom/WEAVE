@@ -12,6 +12,7 @@
 //! Manifest 検査・レート制限・セルの bridge 制約を通る。予約名前空間は発行できない。
 
 const std = @import("std");
+const platform = @import("../common/platform.zig");
 const log = @import("../common/log.zig");
 const event_bus = @import("../core/event_bus.zig");
 const topics = @import("../core/topics.zig");
@@ -259,13 +260,11 @@ pub const NodeWsTransport = struct {
         ws.setSendTimeout(client.stream, 500);
 
         // 2. hello (manifest) を待つ
-        const tv = std.posix.timeval{ .sec = @intCast(self.opts.hello_timeout_ms / 1000), .usec = @intCast((self.opts.hello_timeout_ms % 1000) * 1000) };
-        std.posix.setsockopt(client.stream.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&tv)) catch {};
+        platform.setRecvTimeout(client.stream.handle, @intCast(self.opts.hello_timeout_ms));
         const hello = ws.readMessage(client.stream, self.allocator, self.opts.max_frame) catch return;
         defer self.allocator.free(hello.payload);
         if (!self.acceptHello(client, hello.payload)) return;
-        const none = std.posix.timeval{ .sec = 0, .usec = 0 };
-        std.posix.setsockopt(client.stream.handle, std.posix.SOL.SOCKET, std.posix.SO.RCVTIMEO, std.mem.asBytes(&none)) catch {};
+        platform.setRecvTimeout(client.stream.handle, 0);
 
         // 3. メッセージループ
         while (self.running.load(.acquire) and client.alive.load(.acquire)) {
