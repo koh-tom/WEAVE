@@ -199,7 +199,8 @@ pub fn build(b: *std.Build) void {
     // (zap / facil.io への依存は廃止。Dashboard は自前の HTTP + WebSocket 実装)
 
     const exe = b.addExecutable(.{
-        .name = "WEAVE",
+        // Windows はファイル名の大文字・小文字を区別せず weave.exe (コマンド) とぶつかるので weave-core.exe にする
+        .name = if (is_windows) "weave-core" else "WEAVE",
         .root_module = b.createModule(.{
             .root_source_file = b.path("src/main.zig"),
             .target = target,

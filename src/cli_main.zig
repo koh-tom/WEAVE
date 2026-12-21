@@ -335,8 +335,9 @@ fn cmdDoctor(allocator: std.mem.Allocator) !void {
     var all = true;
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
     const dir = try platform.selfExeDir(&dir_buf);
-    for ([_][]const u8{ "WEAVE", "weave-audit", "weave-key", "weave-obs-sim" }) |b| {
-        const p = try std.fs.path.join(allocator, &.{ dir, b });
+    for ([_][]const u8{ platform.core_base, "weave-audit", "weave-key", "weave-obs-sim" }) |b| {
+        const name = if (platform.is_windows) try std.fmt.allocPrint(allocator, "{s}.exe", .{b}) else b;
+        const p = try std.fs.path.join(allocator, &.{ dir, name });
         const ok = if (std.fs.cwd().access(p, .{})) |_| true else |_| false;
         all = check(ok, b, "run: zig build") and all;
     }
@@ -864,8 +865,8 @@ fn realMain() !void {
     const cmd = argv[1];
     const rest = argv[2..];
 
-    if (std.mem.eql(u8, cmd, "run")) return execSibling(allocator, "WEAVE", rest, null);
-    if (std.mem.eql(u8, cmd, "up")) return execSibling(allocator, "WEAVE", rest, "--supervise");
+    if (std.mem.eql(u8, cmd, "run")) return execSibling(allocator, platform.core_base, rest, null);
+    if (std.mem.eql(u8, cmd, "up")) return execSibling(allocator, platform.core_base, rest, "--supervise");
     if (std.mem.eql(u8, cmd, "audit")) return execSibling(allocator, "weave-audit", rest, null);
     if (std.mem.eql(u8, cmd, "key")) return execSibling(allocator, "weave-key", rest, null);
     if (std.mem.eql(u8, cmd, "obs-sim")) return execSibling(allocator, "weave-obs-sim", rest, null);

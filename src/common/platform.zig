@@ -12,9 +12,14 @@ const builtin = @import("builtin");
 pub const is_windows = builtin.os.tag == .windows;
 pub const is_linux = builtin.os.tag == .linux;
 
-/// 実行ファイル名 (Windows は .exe が付く)
+/// Core の実行ファイル名の元。Windows はファイル名の大文字・小文字を区別しないので、"WEAVE.exe" と
+/// コマンドの "weave.exe" が同じファイルになってしまう。Windows では weave-core にする
+pub const core_base = if (is_windows) "weave-core" else "WEAVE";
+
+/// 実行ファイル名 (Windows は .exe が付く)。"WEAVE" は Core (Windows では weave-core.exe)
 pub fn exeName(comptime base: []const u8) []const u8 {
-    return if (is_windows) base ++ ".exe" else base;
+    const b = if (comptime std.mem.eql(u8, base, "WEAVE")) core_base else base;
+    return if (is_windows) b ++ ".exe" else b;
 }
 
 extern "kernel32" fn SetConsoleOutputCP(cp: u32) callconv(.winapi) BOOL;
@@ -192,7 +197,8 @@ pub fn tieToParent(child: *const std.process.Child) void {
 }
 
 test "exeName" {
-    try std.testing.expectEqualStrings(if (is_windows) "WEAVE.exe" else "WEAVE", exeName("WEAVE"));
+    try std.testing.expectEqualStrings(if (is_windows) "weave-core.exe" else "WEAVE", exeName("WEAVE"));
+    try std.testing.expectEqualStrings(if (is_windows) "weave.exe" else "weave", exeName("weave"));
 }
 
 test "openAppend appends" {
