@@ -136,6 +136,9 @@ jobs:
       - name: "E2E — weave gui: start, see the state, approve with a permission removed, restart and stop from the panel"
         run: ./tests/e2e/gui.sh
 
+      - name: E2E — the panel connects OBS without commands (reads the OBS WebSocket settings, writes weave.json)
+        run: ./tests/e2e/gui_obs_setup.sh
+
       - name: "E2E — chat overlay: viewer text is shown as text only (no HTML), nothing but chat is sent, the overlay cannot publish"
         run: ./tests/e2e/overlay.sh
 

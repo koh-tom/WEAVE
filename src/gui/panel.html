@@ -111,7 +111,8 @@
   </div>
 
   <div class="panel">
-    <div class="panel-h"><span class="panel-t">OBS を守る</span></div>
+    <div class="panel-h"><span class="panel-t">OBS</span></div>
+    <div class="panel-b" id="obs-conn"></div>
     <div class="panel-b" id="obs"></div>
   </div>
 
@@ -241,6 +242,7 @@ function buttonsFor(cmd) {
   }
   if (cmd.startsWith("weave history")) return [["これまでを見る", () => $("history").scrollIntoView()]];
   if (cmd === "weave setup --lock-obs") return [["OBS をロック…", () => obsLock(true)]];
+  if (cmd === "weave setup") return [["OBS とつなぐ", obsSetup]];
   if ((m = cmd.match(/^weave wrap on-excess (\S+) pause$/))) return [["目安を超えたら止める", () => act("/api/wrap", { name: m[1], on_excess: "pause" }, `${m[1]} は、これからは目安を超えたらすぐ止めます`)]];
   if ((m = cmd.match(/^weave wrap rate (\S+) (\d+)$/))) return [[`1 秒に ${m[2]} 回まで許す`, () => act("/api/wrap", { name: m[1], rate: +m[2] }, `${m[1]} の目安を 1 秒に ${m[2]} 回にしました`)]];
   return null;
@@ -383,11 +385,18 @@ function renderPlugins() {
 
 function renderObs() {
   const o = S.obs;
+  // つなぐ (#112): weave.json に接続先が無ければ勧める。あればつながり直すためのボタンだけ
+  $("obs-conn").innerHTML = (o.configured
+    ? `<span class="dim">つなぐ</span> つなぎ方は weave.json に書いてあります。 <button id="obs-setup">OBS の設定を読み直す</button> <span class="dim">(OBS のパスワードを変えたとき)</span>`
+    : `<span class="dim">つなぐ</span> <span class="warn">つなぎ方がまだです</span> OBS の WebSocket の設定 (ポートとパスワード) を読んで、WEAVE がつながるようにします。 <button id="obs-setup">OBS とつなぐ</button> <span class="dim">(OBS を起動してから押すと、つながるかも確かめます)</span>`) +
+    (obsSetupResult ? `<div class="sub">${obsSetupResult}</div>` : "");
+  $("obs-setup").onclick = obsSetup;
+
   if (o.locked) {
-    $("obs").innerHTML = `<span class="ok">守っています</span> OBS に直接つなげるのは WEAVE だけです。ほかのツールは WEAVE を通してしか OBS を操作できません。 <button id="obs-btn">元に戻す…</button>`;
+    $("obs").innerHTML = `<span class="dim">守る</span> <span class="ok">守っています</span> OBS に直接つなげるのは WEAVE だけです。ほかのツールは WEAVE を通してしか OBS を操作できません。 <button id="obs-btn">元に戻す…</button>`;
     $("obs-btn").onclick = () => obsLock(false);
   } else {
-    $("obs").innerHTML = (o.advice ? `<span class="warn">すり抜けられます</span> WEAVE の下に置いたツールが、OBS に直接つなぎ直すと WEAVE を通らずに操作できます。` : `<span class="dim">していません</span> OBS のパスワードを WEAVE だけが知る値に変えると、ほかのツールが OBS に直接つなげなくなります。`) +
+    $("obs").innerHTML = `<span class="dim">守る</span> ` + (o.advice ? `<span class="warn">すり抜けられます</span> WEAVE の下に置いたツールが、OBS に直接つなぎ直すと WEAVE を通らずに操作できます。` : `<span class="dim">していません</span> OBS のパスワードを WEAVE だけが知る値に変えると、ほかのツールが OBS に直接つなげなくなります。`) +
       ` <button id="obs-btn">守る…</button> <span class="dim">(OBS を閉じてから押します)</span>`;
     $("obs-btn").onclick = () => obsLock(true);
   }
@@ -461,6 +470,23 @@ async function restart() { if (await act("/api/stop", {})) { await new Promise((
 async function removePlugin(name) {
   if (!confirm(`${name} を使うのをやめますか? (承認を取り消します。再起動で反映されます)`)) return;
   await act("/api/remove", { name }, `${name} の承認を取り消しました。再起動で反映されます`);
+}
+
+let obsSetupResult = "";
+async function obsSetup() {
+  busy = true; render();
+  try {
+    const r = await api("/api/obs/setup", {});
+    if (!r.ok) { say(r.error, "bad"); return; }
+    const after = S.running || S.managed ? " WEAVE を再起動すると、新しい設定でつながります。" : " WEAVE を起動すると OBS につながります。";
+    if (r.connected) {
+      obsSetupResult = `<span class="ok">つながりました</span> ポート ${r.port}、シーン ${r.scenes} 個${r.auth ? "、パスワードあり" : ""}。weave.json に書きました。${after}`;
+      say("OBS とつなぐ設定をしました");
+    } else {
+      obsSetupResult = `<span class="warn">まだつながりません</span> ${esc(r.problem || "")}<br><span class="dim">設定は weave.json に書きました。直したら、もう一度押して確かめられます。</span>`;
+      say("OBS につながりませんでした", "warn");
+    }
+  } finally { busy = false; await refresh(); }
 }
 
 async function obsLock(lock) {
