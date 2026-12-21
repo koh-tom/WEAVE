@@ -35,6 +35,13 @@ zig build                                   # Core・CLI・Wasm プラグイン�
 右に「WEAVE 内部 (セル・拒否したもの・障害と復帰)」が表示されます。サイドバーの「草ラッシュ」で
 kusa_node が OBS のオーバーレイを表示し、5 秒後に自動で消します。
 
+### Windows で使う
+
+Releases の `weave-<版>-x86_64-windows.zip` を展開して、**`weave.exe` をダブルクリック**します。
+ブラウザで WEAVE パネルが開き、「プラグインを入れる」から使いたいものを選ぶだけで入れられます。
+フォルダの中身 (`weave-core.exe` が本体、`wasm-apps/` がプラグイン) は同じ場所に置いたまま使ってください。
+ソースから作るなら `zig build -Dtarget=x86_64-windows` (Linux からでも作れます)。
+
 ### 配信者として、いまの環境のまま始める
 
 ```bash
@@ -315,8 +322,8 @@ CI (`.github/workflows/ci.yml`) は上の全てと `weave audit` を実行しま
 
 ## 既知の制限
 
-- **Linux でしか動きません。** 隔離に seccomp / cgroups / fork を使っています。配信者の多くは Windows なので、
-  WSL2 で動かして Windows の OBS につなぐ形を確かめています (#77)。
+- **Windows 版では、プラグインを別プロセスに分けられません** (#108)。別プロセスでの隔離は seccomp を使うので Linux だけです。
+  Windows ではプラグインは Wasm サンドボックス (命令数・メモリの上限つき) の中だけで動きます。`weave demo` も Linux だけです。
 - **YouTube のチャットには、まだ直接つながりません。** 今は Streamer.bot のブリッジ経由だけです (#80)。
   VTube Studio も WEAVE を通っていません (#82)。WEAVE を通らない操作は、影響範囲の計算と監視の外です。
 - **プラグインを別プロセスに分けるのは、指定したものだけです** (`isolate_plugins` / `--isolate-plugin`)。既定では同じプロセスの
