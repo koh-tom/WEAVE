@@ -2,6 +2,9 @@
     "abi_version": 1,
     "name": "shoutout",
     "version": "1.0.0",
+    "title": "!so で紹介",
+    "summary": "チャットの「!so 名前」で「▶ 名前 さんをチェック！」を数秒だけ画面に出す",
+    "needs": ["テキストソース「ShoutoutText」", "シーン「Overlay」の 2 つ目のソース"],
     "description": "Streamer command bot: !so <name> shows a shoutout card on stream",
     "permissions": {
         "publish": ["core.obs.request.SetInputSettings", "core.obs.request.SetSceneItemEnabled"],

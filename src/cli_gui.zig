@@ -353,6 +353,59 @@ const PluginRow = struct {
 
 const Candidate = struct { name: []const u8, path: []const u8 };
 
+/// 「プラグインを入れる」に並べるもの (#106): manifest に title があるものだけ。テスト用のものは出さない
+const CatalogItem = struct {
+    name: []const u8,
+    title: []const u8,
+    summary: []const u8,
+    needs: []const []const u8,
+    path: []const u8,
+    installed: bool,
+};
+
+/// プラグインを探す場所: 今のフォルダの wasm-apps / plugins / . と、WEAVE の実行ファイルの隣の wasm-apps
+/// (配布物を展開した場所以外から起動しても、同梱のプラグインが見つかるように)
+fn pluginDirs(a: std.mem.Allocator) ![]const []const u8 {
+    var dirs = std.ArrayListUnmanaged([]const u8){};
+    for (PLUGIN_DIRS) |d| try dirs.append(a, d);
+    const exe_dir = std.fs.selfExeDirPathAlloc(a) catch return dirs.items;
+    const beside = try std.fs.path.join(a, &.{ exe_dir, "wasm-apps" });
+    const here = std.fs.cwd().realpathAlloc(a, "wasm-apps") catch "";
+    const there = std.fs.cwd().realpathAlloc(a, beside) catch return dirs.items;
+    if (!std.mem.eql(u8, here, there)) try dirs.append(a, beside);
+    return dirs.items;
+}
+
+fn findCatalog(a: std.mem.Allocator, store: *const approval.Store) ![]CatalogItem {
+    var out = std.ArrayListUnmanaged(CatalogItem){};
+    for (try pluginDirs(a)) |dname| {
+        var dir = std.fs.cwd().openDir(dname, .{ .iterate = true }) catch continue;
+        defer dir.close();
+        var it = dir.iterate();
+        while (it.next() catch null) |e| {
+            if (e.kind != .file or !std.mem.endsWith(u8, e.name, ".wasm")) continue;
+            const rel = if (std.mem.eql(u8, dname, ".")) try a.dupe(u8, e.name) else try std.fs.path.join(a, &.{ dname, e.name });
+            const mp = try std.fmt.allocPrint(a, "{s}.json", .{rel[0 .. rel.len - 5]});
+            const bytes = std.fs.cwd().readFileAlloc(a, mp, 1 << 20) catch continue;
+            const m = approval.parseManifest(a, bytes) catch continue;
+            if (m.title.len == 0) continue;
+            var dup = false;
+            for (out.items) |x| if (std.mem.eql(u8, x.name, m.name)) {
+                dup = true;
+            };
+            if (dup) continue;
+            try out.append(a, .{ .name = m.name, .title = m.title, .summary = m.summary, .needs = m.needs, .path = rel, .installed = store.find(m.name) != null });
+            if (out.items.len >= 60) break;
+        }
+    }
+    std.mem.sort(CatalogItem, out.items, {}, struct {
+        fn lt(_: void, x: CatalogItem, y: CatalogItem) bool {
+            return std.mem.lessThan(u8, x.title, y.title);
+        }
+    }.lt);
+    return out.items;
+}
+
 fn apiState(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) !void {
     p.mutex.lock();
     const health: ?[]const u8 = if (p.health) |h| try a.dupe(u8, h) else null;
@@ -408,6 +461,7 @@ fn apiState(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) !void {
         .suggestions = list,
         .plugins = rows.items,
         .candidates = candidates,
+        .catalog = try findCatalog(a, &store),
         .history = hw.written(),
         .obs = .{ .locked = quick.obsLocked(), .advice = quick.obsLockAdvice(a) },
         .wraps = quick.listWraps(a) catch &.{},
@@ -418,7 +472,7 @@ fn apiState(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) !void {
 
 fn findCandidates(a: std.mem.Allocator, store: *const approval.Store) ![]Candidate {
     var out = std.ArrayListUnmanaged(Candidate){};
-    for (PLUGIN_DIRS) |dname| {
+    for (try pluginDirs(a)) |dname| {
         var dir = std.fs.cwd().openDir(dname, .{ .iterate = true }) catch continue;
         defer dir.close();
         var it = dir.iterate();
@@ -429,6 +483,7 @@ fn findCandidates(a: std.mem.Allocator, store: *const approval.Store) ![]Candida
             const bytes = std.fs.cwd().readFileAlloc(a, mp, 1 << 20) catch continue;
             const m = approval.parseManifest(a, bytes) catch continue;
             if (store.find(m.name) != null) continue;
+            if (m.title.len > 0) continue; // 説明のあるものは「プラグインを入れる」に出す
             try out.append(a, .{ .name = m.name, .path = rel });
             if (out.items.len >= 60) return out.items;
         }

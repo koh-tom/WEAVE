@@ -1,6 +1,9 @@
 {
     "name": "kusa_node",
     "version": "0.1.0",
+    "title": "草が生えたら演出",
+    "summary": "チャットに「草」が来たら、OBS のシーン Overlay の 1 つ目のソースを 5 秒だけ出す",
+    "needs": ["シーン「Overlay」の 1 つ目に、出したい画像などのソース"],
     "permissions": {
         "publish": [
             "core.obs.request.SetSceneItemEnabled"

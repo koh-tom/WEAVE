@@ -104,6 +104,11 @@ pub fn resolveDenied(arena: std.mem.Allocator, perms: Permissions, wanted: []con
 pub const ManifestView = struct {
     name: []const u8,
     version: []const u8 = "",
+    /// 配信者向けの名前・一言・OBS 側に要るもの (#106)。title のあるものだけをパネルの「プラグインを入れる」に出す。
+    /// manifest の一部なので署名の対象になり、説明だけを差し替えることはできない
+    title: []const u8 = "",
+    summary: []const u8 = "",
+    needs: []const []const u8 = &.{},
     permissions: Permissions = .{},
 };
 
