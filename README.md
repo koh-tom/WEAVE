@@ -37,6 +37,8 @@ kusa_node が OBS のオーバーレイを表示し、5 秒後に自動で消し
 
 ### Windows で使う
 
+**画像つきの手順: [docs/START.md](docs/START.md)** (ダウンロードから、OBS とつないでプラグインを動かすまで)
+
 Releases の `weave-<版>-x86_64-windows.zip` を展開して、**`weave.exe` をダブルクリック**します。
 ブラウザで WEAVE パネルが開き、「プラグインを入れる」から使いたいものを選ぶだけで入れられます。
 フォルダの中身 (`weave-core.exe` が本体、`wasm-apps/` がプラグイン) は同じ場所に置いたまま使ってください。
