@@ -53,6 +53,25 @@ pub fn openAppend(path: []const u8) !std.fs.File {
 }
 
 // ------------------------------------------------------------------
+// ソケットから読む。Windows の std.net.Stream.read は ReadFile を使い、Zig が作るソケット
+// (WSA_FLAG_OVERLAPPED) では「パラメーターが間違っています」(87) で必ず失敗するので、recv で読む
+// ------------------------------------------------------------------
+
+pub fn sockRead(stream: std.net.Stream, buf: []u8) !usize {
+    if (!is_windows) return stream.read(buf);
+    const ws2 = std.os.windows.ws2_32;
+    const len: i32 = @intCast(@min(buf.len, std.math.maxInt(i32)));
+    const rc = ws2.recv(stream.handle, buf.ptr, len, 0);
+    if (rc != ws2.SOCKET_ERROR) return @intCast(rc);
+    return switch (ws2.WSAGetLastError()) {
+        .WSAECONNRESET, .WSAECONNABORTED, .WSAENETRESET => error.ConnectionResetByPeer,
+        .WSAETIMEDOUT, .WSAEWOULDBLOCK => error.WouldBlock, // 受信の待ち時間切れ (Linux の EAGAIN と同じ扱い)
+        .WSAENOTCONN, .WSAESHUTDOWN => error.SocketNotConnected,
+        else => error.Unexpected,
+    };
+}
+
+// ------------------------------------------------------------------
 // ソケットの待ち時間 (Linux は timeval、Windows はミリ秒の DWORD。0 = 待ち時間なし)
 // ------------------------------------------------------------------
 

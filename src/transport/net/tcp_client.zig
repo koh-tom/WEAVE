@@ -1,4 +1,5 @@
 const std = @import("std");
+const platform = @import("../../common/platform.zig");
 const net = std.net;
 
 /// シンプルなTCPクライアント。
@@ -87,7 +88,7 @@ pub const TcpClient = struct {
             }
 
             // バッファが空なのでソケットから読み込む
-            const n = try s.read(&self.buf);
+            const n = try platform.sockRead(s, &self.buf);
             if (n == 0) {
                 // 接続が閉じた
                 if (line_len > 0) {

@@ -52,7 +52,7 @@ pub const Request = struct {
 };
 
 fn readSome(conn: anytype, buf: []u8) !usize {
-    const n = try conn.read(buf);
+    const n = if (@TypeOf(conn) == std.net.Stream) try platform.sockRead(conn, buf) else try conn.read(buf);
     if (n == 0) return error.EndOfStream;
     return n;
 }
