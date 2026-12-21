@@ -11,7 +11,8 @@ New-Item -ItemType Directory -Force $dir | Out-Null
 $procs = @()
 function Fail($m) {
   Write-Host "FAIL: $m"
-  foreach ($f in Get-ChildItem $dir -Recurse -File -Include *.out, *.err, *.log) { Write-Host "--- $($f.FullName)"; Get-Content $f.FullName -Tail 30 }
+  foreach ($f in Get-ChildItem $dir -Recurse -File -Include *.out, *.err, *.log) { Write-Host "--- $($f.FullName)"; Get-Content $f.FullName | Where-Object { $_ -notmatch "subscribed to topic" } | Select-Object -Last 80 }
+  foreach ($f in Get-ChildItem $dir -Recurse -File -Include *.err) { Write-Host "--- traps in $($f.Name)"; Select-String -Path $f.FullName -Pattern "TRAP|Exception|panic" | Select-Object -First 10 | ForEach-Object { $_.Line } }
   foreach ($p in $procs) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
   exit 1
 }
