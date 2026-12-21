@@ -226,6 +226,7 @@ pub fn main() !void {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
+    platform.initConsole();
     // 止める合図 (Linux: SIGINT / SIGTERM、Windows: Ctrl+C と、親が標準入力を閉じること)
     platform.onStopRequest(sigHandler);
 
