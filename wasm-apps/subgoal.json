@@ -2,6 +2,9 @@
     "abi_version": 1,
     "name": "subgoal",
     "version": "1.0.0",
+    "title": "サブスク目標",
+    "summary": "サブが来たら「サブ 12 / 50」の数を増やし、数秒お祝いを出す。「!goal 100」で目標を変える",
+    "needs": ["テキストソース「SubGoal」「OverlayText」", "シーン「Overlay」の 1 つ目のソース"],
     "description": "Subscriber goal bar: shows サブ N/50 on stream and celebrates each new sub",
     "permissions": {
         "publish": ["core.obs.request.SetInputSettings", "core.obs.request.SetSceneItemEnabled"],

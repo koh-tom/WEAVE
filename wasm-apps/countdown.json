@@ -2,6 +2,9 @@
     "abi_version": 1,
     "name": "countdown",
     "version": "1.0.0",
+    "title": "カウントダウン",
+    "summary": "「開始まであと 5:00」のような残り時間を、毎秒 OBS のテキストに書く (OBS の Countdown スクリプトと同じ動き)",
+    "needs": ["テキストソース「Countdown」"],
     "description": "Countdown timer for a text source (clean-room reimplementation of the behavior of OBS's bundled Countdown script)",
     "permissions": {
         "publish": ["core.obs.request.SetInputSettings"],

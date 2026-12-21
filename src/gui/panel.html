@@ -57,6 +57,12 @@
   .dlg-b { max-height: 64vh; overflow: auto; }
   .dlg-f { display: flex; gap: 8px; align-items: center; padding: 6px 8px; border-top: 1px solid var(--line); background: var(--head); }
   .dlg-f .msg { flex: 1; font-size: 12px; }
+  .cat-row { display: flex; gap: 8px; padding: 6px 8px; border-bottom: 1px solid var(--line-soft); }
+  .cat-row label { display: flex; gap: 8px; flex: 1; cursor: pointer; }
+  .cat-row input { margin-top: 3px; }
+  .cat-row.done { color: var(--t-mid); }
+  .cat-f { display: flex; gap: 8px; align-items: center; padding: 6px 8px; }
+  h3.dlg-h { margin: 0; padding: 4px 8px; font-size: 13px; background: var(--head); border-bottom: 1px solid var(--line); border-top: 1px solid var(--line); }
   tr.off td:not(:first-child) { color: var(--t-lo); text-decoration: line-through; }
   #notoken { display: none; padding: 8px 10px; border-bottom: 1px solid var(--line); color: var(--bad); }
 </style>
@@ -87,6 +93,11 @@
   <div class="panel">
     <div class="panel-h"><span class="panel-t">いま動いているもの</span><span class="panel-note">止まっているものが上に出ます</span></div>
     <div class="panel-b flush" id="nodes"></div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-h"><span class="panel-t">プラグインを入れる</span><span class="panel-note">使いたいものを選んで「入れる」を押します。入れる前に、何ができるようになるかを確かめます</span></div>
+    <div class="panel-b flush" id="catalog"></div>
   </div>
 
   <div class="panel">
@@ -216,7 +227,7 @@ function render() {
   $("btn-stop").disabled = busy || !S.managed;
   $("btn-stop").title = S.running && !S.managed ? "パネルの外で起動した WEAVE は、起動したターミナルで止めてください" : "";
   if (!S.running && !S.managed && S.last_exit && !$("msg").textContent) say(`前回: ${S.last_exit}`, "dim");
-  renderTodo(); renderNodes(); renderPlugins(); renderWraps(); renderObs(); renderHistory(); renderLog();
+  renderTodo(); renderNodes(); renderCatalog(); renderPlugins(); renderWraps(); renderObs(); renderHistory(); renderLog();
 }
 
 // コマンドを、押せるボタンに置き換える。置き換えられないものはコマンドをそのまま出す
@@ -239,7 +250,7 @@ function renderTodo() {
   const list = S.suggestions || [];
   let html = "";
   if (!S.running && !S.managed && !S.plugins.length)
-    html += `<div class="hint">はじめに: 下の「まだ使っていないプラグイン」から使うものを選んで承認し、上の「起動する」を押します。</div>`;
+    html += `<div class="hint">はじめに: 下の「プラグインを入れる」で使いたいものを選んで入れ、上の「起動する」を押します。</div>`;
   if (!list.length) { $("todo").innerHTML = html + `<div class="none">いま直すことはありません</div>`; return; }
   html += `<table class="tbl"><tr><th>対象</th><th>どうなっているか</th><th></th></tr>`;
   list.forEach((s, i) => {
@@ -273,6 +284,72 @@ function renderNodes() {
   $("nodes").innerHTML = html + `</table>`;
 }
 
+// ---- プラグインを入れる (#106): 説明つきで並べ、選んだものをまとめて確かめて入れる ----
+const picked = new Set();
+let mode = "one"; // 確認の画面: "one" = 1 つを細かく / "many" = 選んだものをまとめて
+let batch = [];
+function renderCatalog() {
+  const items = S.catalog || [];
+  if (!items.length) { $("catalog").innerHTML = `<div class="none">入れられるプラグインが見つかりません (WEAVE と同じフォルダの wasm-apps に置きます)</div>`; return; }
+  for (const n of [...picked]) if (!items.some((c) => c.name === n && !c.installed)) picked.delete(n);
+  let html = "";
+  for (const c of items) {
+    const needs = c.needs.length ? `<span class="sub">OBS に要るもの: ${c.needs.map(esc).join("、")}</span>` : "";
+    html += c.installed
+      ? `<div class="cat-row done"><label style="cursor:default"><input type="checkbox" checked disabled><div><b>${esc(c.title)}</b> <span class="ok">入れてあります</span><span class="sub">${esc(c.summary)}</span></div></label></div>`
+      : `<div class="cat-row"><label><input type="checkbox" data-pick="${esc(c.name)}" ${picked.has(c.name) ? "checked" : ""}><div><b>${esc(c.title)}</b><span class="sub" style="color:var(--t-hi)">${esc(c.summary)}</span>${needs}</div></label></div>`;
+  }
+  const n = picked.size;
+  html += `<div class="cat-f"><button id="cat-go" ${n ? "" : "disabled"}><b>${n ? `選んだ ${n} 個を入れる…` : "入れたいものを選んでください"}</b></button></div>`;
+  $("catalog").innerHTML = html;
+  $("catalog").querySelectorAll("[data-pick]").forEach((cb) => (cb.onchange = () => { cb.checked ? picked.add(cb.dataset.pick) : picked.delete(cb.dataset.pick); renderCatalog(); }));
+  $("cat-go").onclick = openBatch;
+}
+async function openBatch() {
+  const chosen = (S.catalog || []).filter((c) => picked.has(c.name) && !c.installed);
+  batch = [];
+  for (const c of chosen) {
+    const r = await api("/api/plugin?path=" + encodeURIComponent(c.path));
+    if (!r.ok) { say(`${c.title}: ${r.error}`, "bad"); return; }
+    batch.push({ c, p: r.plugin });
+  }
+  mode = "many";
+  $("dlg-title").textContent = `${batch.length} 個のプラグインを入れます`;
+  $("dlg-path").textContent = "入れると、それぞれ次のことができるようになります";
+  let html = "", strong = 0;
+  for (const { c, p } of batch) {
+    html += `<h3 class="dlg-h">${esc(c.title)} <span class="dim mono" style="font-weight:400">${esc(p.name)} ${esc(p.version)}</span></h3><table class="tbl">`;
+    const seen = new Set();
+    for (const x of p.perms) {
+      const key = x.group + "\u0000" + x.text; // 同じ説明になる権限 (StreamElements と Streamlabs など) は 1 行に
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const [wc, wl] = WEIGHT[x.weight] || ["dim", ""];
+      if (x.weight === "strong") strong++;
+      html += `<tr><td class="nw dim" style="width:7em">${esc(x.group)}</td><td title="${esc(x.topic)}">${esc(x.text)}</td><td class="nw ${wc}">${wl}</td></tr>`;
+    }
+    if (!p.perms.length) html += `<tr><td class="dim">特別な権限はありません</td></tr>`;
+    html += `<tr><td class="nw dim">乗っ取られたら</td><td colspan="2">${p.sinks.length ? `${esc(p.sinks.join(", "))} まで影響が届きます` : "配信や外部には影響しません"}</td></tr>`;
+    html += `<tr><td class="nw dim">作者の署名</td><td colspan="2">${esc(p.signature)}</td></tr></table>`;
+  }
+  $("dlg-body").innerHTML = html;
+  $("dlg-msg").innerHTML = (strong ? `<span class="warn">強い権限が ${strong} 件あります。</span> ` : "") +
+    `<span class="dim">一部の権限だけ外したいときは、入れた後に「権限を見直す…」で変えられます</span>`;
+  $("dlg-ok").innerHTML = `<b>入れる (${batch.length} 個)</b>`;
+  $("dlg").showModal();
+}
+async function approveBatch() {
+  const done = [];
+  for (const { c, p } of batch) {
+    const r = await api("/api/approve", { path: p.path, deny: [], digest: p.digest });
+    if (!r.ok) { say(`${c.title}: ${r.error}${done.length ? ` (${done.join("、")} は入れました)` : ""}`, "bad"); await refresh(); return; }
+    done.push(c.title); picked.delete(c.name);
+  }
+  const next = S && S.managed && S.running ? "。上の「再起動する」で使えるようになります" : S && S.running ? "。WEAVE を起動し直すと使えるようになります" : "。WEAVE を起動すると動きます";
+  say(`${done.join("、")} を入れました${next}`, "ok");
+  await refresh();
+}
+
 let candOpen = false;
 function renderPlugins() {
   let html = "";
@@ -289,9 +366,11 @@ function renderPlugins() {
   } else html += `<div class="none">まだ承認したプラグインはありません</div>`;
   if (S.candidates.length) {
     const rows = S.candidates.map((c) => `<tr><td title="${esc(c.path)}"><b>${esc(c.name)}</b></td><td class="act"><button data-edit="${esc(c.path)}">中身を見て承認…</button></td></tr>`).join("");
-    const head = `まだ使っていないプラグイン (${S.candidates.length})`;
+    const cat = (S.catalog || []).length > 0;
+    // 説明の無いもの (テスト用・開発中) は、「プラグインを入れる」があるときはたたんでおく
+    const head = cat ? `そのほかのプラグイン (説明なし・開発中のもの) (${S.candidates.length})` : `まだ使っていないプラグイン (${S.candidates.length})`;
     const table = `<table class="tbl">${rows}</table>`;
-    html += S.candidates.length > 5 && S.plugins.length
+    html += cat || (S.candidates.length > 5 && S.plugins.length)
       ? `<details ${candOpen ? "open" : ""} style="border-top:1px solid var(--line)"><summary>${head}</summary>${table}</details>`
       : `<div class="hint" style="border-top:1px solid var(--line);font-weight:700">${head}</div>${table}`;
   }
@@ -397,7 +476,8 @@ let current = null;
 async function openApprove(path) {
   const r = await api("/api/plugin?path=" + encodeURIComponent(path));
   if (!r.ok) { say(r.error, "bad"); return; }
-  const p = r.plugin; current = p;
+  const p = r.plugin; current = p; mode = "one";
+  $("dlg-ok").innerHTML = "<b>承認する</b>";
   $("dlg-title").textContent = `${p.name} ${p.version} — ${VERDICT[p.verdict] || ""}`;
   $("dlg-path").title = p.path;
   $("dlg-path").textContent = "このプラグインができること。させたくないもののチェックを外します";
@@ -425,6 +505,7 @@ function updateDlg() {
 }
 $("dlg-cancel").onclick = () => $("dlg").close();
 $("dlg-ok").onclick = async () => {
+  if (mode === "many") { $("dlg").close(); await approveBatch(); return; }
   const deny = denied(), p = current;
   $("dlg").close();
   if (!(await act("/api/approve", { path: p.path, deny, digest: p.digest }))) return;

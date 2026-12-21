@@ -1,6 +1,9 @@
 {
     "name": "scene_switcher",
     "version": "0.1.0",
+    "title": "チャットで表示切り替え",
+    "summary": "チャットの「!scene1」「!scene2」「!hide」で、OBS の 2 つのソースの表示を切り替える",
+    "needs": ["シーン「Overlay」の 1 つ目と 2 つ目のソース"],
     "permissions": {
         "publish": [
             "core.obs.request.SetSceneItemEnabled"

@@ -2,6 +2,9 @@
     "abi_version": 1,
     "name": "sfx",
     "version": "1.0.0",
+    "title": "チャットで効果音",
+    "summary": "「!clap」「888」「ナイス」などのチャットや、フォロー・サブ・投げ銭のアラートで、OBS の効果音を鳴らす",
+    "needs": ["メディアソース「SE_clap」「SE_drum」「SE_yay」「SE_fanfare」(使うものだけ)"],
     "description": "chat commands (!clap / !drum / !yay / 888) and alerts (follow / sub / tip) play OBS media sources SE_*",
     "permissions": {
         "publish": ["core.obs.request.TriggerMediaInputAction"],

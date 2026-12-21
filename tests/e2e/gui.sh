@@ -56,6 +56,10 @@ echo "ok 1: token / Host / Origin / content type are checked"
 get /api/state | py "assert d['ok'] and not d['running'] and not d['managed'], d; assert any(c['name']=='score_tool' for c in d['candidates']), d['candidates']" \
   || fail "the stopped state or the unapproved plugins are not shown"
 echo "ok 2: stopped state + unapproved plugins"
+# 「プラグインを入れる」(#106): 説明 (title) のある同梱プラグインだけが並び、テスト用のものは出ない
+get /api/state | py "c={x['name']:x for x in d['catalog']}; assert c['kusa_node']['title'] and c['kusa_node']['needs'] and not c['kusa_node']['installed'], c; assert 'score_tool' not in c and 'malicious_plugin' not in c, list(c); assert not any(x['name']=='kusa_node' for x in d['candidates'])" \
+  || fail "the plugin catalog is wrong"
+echo "ok 2b: the plugin catalog lists only described plugins"
 
 # --- 3 ---
 post /api/start '{}' | py "assert d['ok'], d" || fail "could not start WEAVE from the panel"
