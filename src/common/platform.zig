@@ -17,6 +17,13 @@ pub fn exeName(comptime base: []const u8) []const u8 {
     return if (is_windows) base ++ ".exe" else base;
 }
 
+extern "kernel32" fn SetConsoleOutputCP(cp: u32) callconv(.winapi) BOOL;
+
+/// 起動したらすぐ呼ぶ。Windows のコンソールは既定で UTF-8 ではなく、日本語の表示が化けるので UTF-8 にする
+pub fn initConsole() void {
+    if (is_windows) _ = SetConsoleOutputCP(65001);
+}
+
 /// 実行ファイルのあるフォルダ。Windows は GetModuleFileNameW で取る
 /// (std.fs.selfExeDirPath は GetFinalPathNameByHandle を使い、環境によっては失敗する)
 pub fn selfExeDir(buf: []u8) ![]const u8 {

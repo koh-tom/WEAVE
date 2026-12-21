@@ -856,7 +856,10 @@ fn realMain() !void {
     var arena_inst = std.heap.ArenaAllocator.init(std.heap.page_allocator);
     defer arena_inst.deinit();
     const allocator = arena_inst.allocator();
+    platform.initConsole();
     const argv = try std.process.argsAlloc(allocator);
+    // Windows でダブルクリックしたとき (引数なし) は、パネルを開く。配信者がコマンドを打たなくて済むように
+    if (argv.len < 2 and platform.is_windows) return cmdGui(allocator, &.{});
     if (argv.len < 2) return usage();
     const cmd = argv[1];
     const rest = argv[2..];
