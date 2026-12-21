@@ -314,6 +314,8 @@ pub const WasmSubscriber = struct {
 
         self.consecutive_failures += 1;
         self.faults_total += 1;
+        // on_message の trap は呼んだ側が出している。それ以外 (メモリの確保など) で落ちた理由もここで残す (#110)
+        log.warn("WasmSubscriber: Node {} fault: {s} (topic {s})", .{ self.node_id, exception_msg, if (msg) |m| m.topic else "-" });
         const now = std.time.milliTimestamp();
         self.fault_times[self.fault_pos] = now;
         self.fault_pos = (self.fault_pos + 1) % self.fault_times.len;
