@@ -16,6 +16,7 @@
 //! - 提案は表示だけ。ボタンを押すのは人 (WEAVE が勝手に直すことはしない)
 
 const std = @import("std");
+const platform = @import("common/platform.zig");
 const posix = std.posix;
 const ws = @import("transport/ws_proto.zig");
 const approval = @import("security/approval.zig");
@@ -52,8 +53,10 @@ const Panel = struct {
     /// 最新の core.health.summary (gpa で確保)
     health: ?[]u8 = null,
     connected: bool = false,
-    /// パネルから起動した WEAVE (supervisor) の pid。0 = 起動していない
-    child_pid: posix.pid_t = 0,
+    /// パネルから起動した WEAVE (supervisor) の pid (Windows はプロセスのハンドル)。0 = 起動していない
+    child_pid: i64 = 0,
+    /// Windows: その WEAVE の標準入力のパイプ。閉じると WEAVE が静かに止まる (0 = 無い)
+    child_stdin: usize = 0,
     /// 最後に止まったときの様子 (人に見せる文)
     last_exit: ?[]u8 = null,
 };
@@ -106,7 +109,9 @@ fn openBrowser(gpa: std.mem.Allocator, url: []const u8) void {
     const T = struct {
         fn go(a: std.mem.Allocator, u: []u8) void {
             defer a.free(u);
-            var child = std.process.Child.init(&.{ "xdg-open", u }, a);
+            // Windows は既定のブラウザで開く (cmd の start は & などを解釈するので使わない)
+            const argv: []const []const u8 = if (platform.is_windows) &.{ "rundll32", "url.dll,FileProtocolHandler", u } else &.{ "xdg-open", u };
+            var child = std.process.Child.init(argv, a);
             child.stdin_behavior = .Ignore;
             child.stdout_behavior = .Ignore;
             child.stderr_behavior = .Ignore;
@@ -368,7 +373,7 @@ const CatalogItem = struct {
 fn pluginDirs(a: std.mem.Allocator) ![]const []const u8 {
     var dirs = std.ArrayListUnmanaged([]const u8){};
     for (PLUGIN_DIRS) |d| try dirs.append(a, d);
-    const exe_dir = std.fs.selfExeDirPathAlloc(a) catch return dirs.items;
+    const exe_dir = platform.selfExeDirAlloc(a) catch return dirs.items;
     const beside = try std.fs.path.join(a, &.{ exe_dir, "wasm-apps" });
     const here = std.fs.cwd().realpathAlloc(a, "wasm-apps") catch "";
     const there = std.fs.cwd().realpathAlloc(a, beside) catch return dirs.items;
@@ -583,13 +588,14 @@ fn apiStart(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) void {
     const busy = p.child_pid != 0 or p.connected;
     p.mutex.unlock();
     if (busy) return fail(a, stream, "WEAVE はもう動いています");
+    if (platform.is_windows) return apiStartWindows(p, a, stream);
     const pid = spawnWeave(p, a) catch return fail(a, stream, "WEAVE を起動できませんでした (zig build で WEAVE を作ってありますか?)");
     p.mutex.lock();
     p.child_pid = pid;
     if (p.last_exit) |e| p.gpa.free(e);
     p.last_exit = null;
     p.mutex.unlock();
-    const t = std.Thread.spawn(.{}, reap, .{ p, pid }) catch null;
+    const t = std.Thread.spawn(.{}, reap, .{ p, @as(posix.pid_t, @intCast(pid)) }) catch null;
     if (t) |th| th.detach();
     std.debug.print("weave gui: WEAVE を起動しました (pid {d}, ログ {s})\n", .{ pid, LOG_PATH });
     respondJson(a, stream, .{ .ok = true, .pid = pid });
@@ -597,7 +603,7 @@ fn apiStart(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) void {
 
 fn spawnWeave(p: *Panel, a: std.mem.Allocator) !posix.pid_t {
     var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
-    const dir = try std.fs.selfExeDirPath(&dir_buf);
+    const dir = try platform.selfExeDir(&dir_buf);
     const exe = try std.fs.path.joinZ(a, &.{ dir, "WEAVE" });
     try std.fs.cwd().access(exe, .{});
     const argv = try a.allocSentinel(?[*:0]const u8, 2, null);
@@ -623,6 +629,107 @@ fn spawnWeave(p: *Panel, a: std.mem.Allocator) !posix.pid_t {
         std.os.linux.exit(127);
     }
     return pid;
+}
+
+// ---- Windows: fork が無いので std.process.Child で起動し、出力はスレッドでログに書く ----
+
+fn apiStartWindows(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) void {
+    var dir_buf: [std.fs.max_path_bytes]u8 = undefined;
+    const dir = platform.selfExeDir(&dir_buf) catch return fail(a, stream, "WEAVE を起動できませんでした");
+    const exe = std.fs.path.join(p.gpa, &.{ dir, platform.exeName("WEAVE") }) catch return fail(a, stream, "WEAVE を起動できませんでした");
+    defer p.gpa.free(exe);
+    std.fs.cwd().access(exe, .{}) catch return fail(a, stream, "WEAVE.exe が見つかりません (weave.exe と同じフォルダに置いてください)");
+    var env = std.process.getEnvMap(a) catch return fail(a, stream, "WEAVE を起動できませんでした");
+    if (p.opts.core_token == null) env.put("WEAVE_DASHBOARD_TOKEN", &p.child_token) catch {};
+    env.put("WEAVE_STOP_ON_STDIN", "1") catch {};
+    std.fs.cwd().makePath(".weave") catch {};
+    const log_file = std.fs.cwd().createFile(LOG_PATH, .{}) catch return fail(a, stream, "ログを書けませんでした");
+
+    var child = std.process.Child.init(&.{ exe, "--supervise" }, p.gpa);
+    child.env_map = &env;
+    child.stdin_behavior = .Pipe;
+    child.stdout_behavior = .Pipe;
+    child.stderr_behavior = .Pipe;
+    child.spawn() catch {
+        log_file.close();
+        return fail(a, stream, "WEAVE を起動できませんでした");
+    };
+    platform.tieToParent(&child); // パネルが終わったら WEAVE も必ず終わる
+    const out = child.stdout.?;
+    const err = child.stderr.?;
+    const in = child.stdin.?;
+    child.stdout = null;
+    child.stderr = null;
+    child.stdin = null;
+    const sink = p.gpa.create(LogSink) catch unreachable;
+    sink.* = .{ .file = log_file, .open = 2 };
+    for ([_]std.fs.File{ out, err }) |src| {
+        const t = std.Thread.spawn(.{}, LogSink.pump, .{ sink, p.gpa, src }) catch {
+            src.close();
+            sink.done(p.gpa);
+            continue;
+        };
+        t.detach();
+    }
+    p.mutex.lock();
+    p.child_pid = @intCast(@intFromPtr(child.id));
+    p.child_stdin = @intFromPtr(in.handle);
+    if (p.last_exit) |e| p.gpa.free(e);
+    p.last_exit = null;
+    p.mutex.unlock();
+    const t = std.Thread.spawn(.{}, reapWindows, .{ p, child }) catch null;
+    if (t) |th| th.detach();
+    std.debug.print("weave gui: WEAVE を起動しました (ログ {s})\n", .{LOG_PATH});
+    respondJson(a, stream, .{ .ok = true });
+}
+
+/// 子の標準出力・標準エラーをログに書く。両方が閉じたらログを閉じる
+const LogSink = struct {
+    file: std.fs.File,
+    mutex: std.Thread.Mutex = .{},
+    open: u8,
+
+    fn pump(self: *LogSink, gpa: std.mem.Allocator, src: std.fs.File) void {
+        defer self.done(gpa);
+        defer src.close();
+        var buf: [4096]u8 = undefined;
+        while (true) {
+            const n = src.read(&buf) catch break;
+            if (n == 0) break;
+            self.mutex.lock();
+            self.file.writeAll(buf[0..n]) catch {};
+            self.mutex.unlock();
+        }
+    }
+    fn done(self: *LogSink, gpa: std.mem.Allocator) void {
+        self.mutex.lock();
+        self.open -= 1;
+        const last = self.open == 0;
+        self.mutex.unlock();
+        if (!last) return;
+        self.file.close();
+        gpa.destroy(self);
+    }
+};
+
+fn reapWindows(p: *Panel, child_in: std.process.Child) void {
+    var child = child_in;
+    const id: i64 = @intCast(@intFromPtr(child.id));
+    const term = child.wait() catch std.process.Child.Term{ .Unknown = 0 };
+    var buf: [128]u8 = undefined;
+    const why: []const u8 = switch (term) {
+        .Exited => |c| if (c == 0) "止めました" else std.fmt.bufPrint(&buf, "終了しました (終了コード {d})。下のログを確かめてください", .{c}) catch "終了しました",
+        else => "止まりました",
+    };
+    p.mutex.lock();
+    defer p.mutex.unlock();
+    if (p.child_pid == id) {
+        p.child_pid = 0;
+        if (p.child_stdin != 0) std.os.windows.CloseHandle(@ptrFromInt(p.child_stdin));
+        p.child_stdin = 0;
+    }
+    if (p.last_exit) |e| p.gpa.free(e);
+    p.last_exit = p.gpa.dupe(u8, why) catch null;
 }
 
 fn reap(p: *Panel, pid: posix.pid_t) void {
@@ -653,7 +760,14 @@ fn apiStop(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) void {
         if (connected) return fail(a, stream, "この WEAVE はパネルの外で起動しています。起動したターミナルで Ctrl+C で止めてください");
         return fail(a, stream, "WEAVE は動いていません");
     }
-    posix.kill(pid, posix.SIG.INT) catch {};
+    if (platform.is_windows) {
+        // 標準入力を閉じて伝える (WEAVE は受け取ったら静かに止まる)
+        p.mutex.lock();
+        const h = p.child_stdin;
+        p.child_stdin = 0;
+        p.mutex.unlock();
+        if (h != 0) std.os.windows.CloseHandle(@ptrFromInt(h));
+    } else posix.kill(@intCast(pid), posix.SIG.INT) catch {};
     // 止まるまで最大 5 秒待つ。止まらなければ強制終了
     var waited: usize = 0;
     while (waited < 100) : (waited += 1) {
@@ -663,7 +777,9 @@ fn apiStop(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) void {
         p.mutex.unlock();
         if (gone) return respondJson(a, stream, .{ .ok = true });
     }
-    posix.kill(pid, posix.SIG.KILL) catch {};
+    if (platform.is_windows) {
+        std.os.windows.TerminateProcess(@ptrFromInt(@as(usize, @intCast(pid))), 1) catch {};
+    } else posix.kill(@intCast(pid), posix.SIG.KILL) catch {};
     respondJson(a, stream, .{ .ok = true, .forced = true });
 }
 

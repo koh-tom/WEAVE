@@ -1,4 +1,5 @@
 const std = @import("std");
+const platform = @import("common/platform.zig");
 const log = @import("common/log.zig");
 const wamr = @import("core/wamr_libs.zig").wamr;
 const host_api = @import("api/host_api.zig");
@@ -103,8 +104,7 @@ fn runGraphPublisher(core: *Core, config: *const Config) void {
     }
 }
 
-fn sigHandler(sig: i32) callconv(.c) void {
-    _ = sig;
+fn sigHandler() void {
     // 標準エラー出力に直接書く（シグナルハンドラ内での安全性を考慮。write は非同期シグナル安全）
     _ = std.fs.File.stderr().write("\nStatus: Shutdown signal received. Graceful exiting...\n") catch {};
 
@@ -134,11 +134,19 @@ fn randomToken(allocator: std.mem.Allocator) ![]u8 {
 
 var sup_child_pid = std.atomic.Value(i32).init(0);
 var sup_stop = std.atomic.Value(bool).init(false);
+/// Windows: Core の標準入力のパイプ (閉じると Core が止まる)。0 = 無い
+var sup_child_stdin = std.atomic.Value(usize).init(0);
 
-fn supSignal(sig: i32) callconv(.c) void {
+fn supSignal() void {
     sup_stop.store(true, .release);
-    const pid = sup_child_pid.load(.acquire);
-    if (pid > 0) _ = std.os.linux.kill(pid, @intCast(sig));
+    if (platform.is_windows) {
+        // Windows: Core もコンソールの Ctrl+C を受け取るが、パネルから止めるときは標準入力を閉じて伝える
+        const h = sup_child_stdin.swap(0, .acq_rel);
+        if (h != 0) std.os.windows.CloseHandle(@ptrFromInt(h));
+    } else {
+        const pid = sup_child_pid.load(.acquire);
+        if (pid > 0) _ = std.os.linux.kill(pid, std.os.linux.SIG.INT);
+    }
 }
 
 fn runSupervisor(allocator: std.mem.Allocator, args: []const []const u8) !void {
@@ -162,10 +170,10 @@ fn runSupervisor(allocator: std.mem.Allocator, args: []const []const u8) !void {
         try env.put("WEAVE_NODE_WS_TOKEN", t);
     }
     try env.put("WEAVE_SUPERVISED", "1");
+    if (platform.is_windows) try env.put("WEAVE_STOP_ON_STDIN", "1");
 
-    const act = std.os.linux.Sigaction{ .handler = .{ .handler = supSignal }, .mask = std.mem.zeroes(std.os.linux.sigset_t), .flags = 0 };
-    _ = std.os.linux.sigaction(std.os.linux.SIG.INT, &act, null);
-    _ = std.os.linux.sigaction(std.os.linux.SIG.TERM, &act, null);
+    platform.onStopRequest(supSignal);
+    platform.watchStdinForStop(supSignal);
 
     var crash_times: [5]i64 = [_]i64{0} ** 5;
     var crash_pos: usize = 0;
@@ -176,13 +184,24 @@ fn runSupervisor(allocator: std.mem.Allocator, args: []const []const u8) !void {
         try env.put("WEAVE_RESTART_COUNT", try std.fmt.bufPrint(&rc_buf, "{d}", .{restarts}));
         var child = std.process.Child.init(child_args.items, allocator);
         child.env_map = &env;
+        if (platform.is_windows) child.stdin_behavior = .Pipe;
         try child.spawn();
-        sup_child_pid.store(child.id, .release);
+        if (platform.is_windows) {
+            platform.tieToParent(&child);
+            // 標準入力のパイプは自分で持つ (閉じると Core が止まる)。Child.wait には閉じさせない
+            sup_child_stdin.store(@intFromPtr(child.stdin.?.handle), .release);
+            child.stdin = null;
+            if (sup_stop.load(.acquire)) supSignal();
+        } else sup_child_pid.store(child.id, .release);
         const term = child.wait() catch |err| {
             std.debug.print("\x1b[35;1m[SUPERVISOR]\x1b[0m wait failed: {any}\n", .{err});
             return err;
         };
         sup_child_pid.store(0, .release);
+        if (platform.is_windows) {
+            const h = sup_child_stdin.swap(0, .acq_rel);
+            if (h != 0) std.os.windows.CloseHandle(@ptrFromInt(h));
+        }
         if (sup_stop.load(.acquire)) break;
         switch (term) {
             .Exited => |code| if (code == 0) break,
@@ -207,14 +226,8 @@ pub fn main() !void {
     defer _ = gpa.deinit();
     const allocator = gpa.allocator();
 
-    // シグナルハンドラの設定
-    const act = std.os.linux.Sigaction{
-        .handler = .{ .handler = sigHandler },
-        .mask = std.mem.zeroes(std.os.linux.sigset_t),
-        .flags = 0,
-    };
-    _ = std.os.linux.sigaction(std.os.linux.SIG.INT, &act, null);
-    _ = std.os.linux.sigaction(std.os.linux.SIG.TERM, &act, null);
+    // 止める合図 (Linux: SIGINT / SIGTERM、Windows: Ctrl+C と、親が標準入力を閉じること)
+    platform.onStopRequest(sigHandler);
 
     {
         const argv = try std.process.argsAlloc(allocator);
@@ -223,6 +236,9 @@ pub fn main() !void {
             if (std.mem.eql(u8, a, "--supervise")) return runSupervisor(allocator, argv);
         }
     }
+
+    // 親 (supervisor・パネル) が標準入力を閉じたら止まる (Windows で、親が Core を静かに止める方法)
+    platform.watchStdinForStop(sigHandler);
 
     var config = try Config.parse(allocator);
     defer config.deinit(allocator);
@@ -387,7 +403,7 @@ pub fn main() !void {
     var port_buf: [8]u8 = undefined;
     if (config.isolate_egress) {
         // egress セルを別プロセスで動かす (ADR-010)。強制と意図した状態は Core に残す
-        const exe_dir = try std.fs.selfExeDirPath(&exe_dir_buf);
+        const exe_dir = try platform.selfExeDir(&exe_dir_buf);
         const cell_exe = try std.fs.path.join(allocator, &.{ exe_dir, "weave-cell" });
         defer allocator.free(cell_exe);
         const sock = try std.fmt.bufPrint(&sock_buf, "{s}/egress.sock", .{config.state_dir});
@@ -424,7 +440,7 @@ pub fn main() !void {
 
     var plugin_exe_buf: [std.fs.max_path_bytes]u8 = undefined;
     const plugin_cell_exe: ?[]const u8 = if (config.isolate_plugins or config.isolate_plugin_names.items.len > 0) blk: {
-        const d = try std.fs.selfExeDirPath(&plugin_exe_buf);
+        const d = try platform.selfExeDir(&plugin_exe_buf);
         break :blk try std.fs.path.join(allocator, &.{ d, "weave-cell" });
     } else null;
     defer if (plugin_cell_exe) |p| allocator.free(p);

@@ -9,6 +9,7 @@
 //! という穴を持っていた。ここに一本化する。
 
 const std = @import("std");
+const platform = @import("../common/platform.zig");
 
 pub const MAX_HEADER_BYTES = 8192;
 pub const DEFAULT_MAX_FRAME = 1024 * 1024;
@@ -261,8 +262,7 @@ pub fn writeFrame(conn: anytype, opcode: Opcode, data: []const u8, client: bool)
 
 /// 送信のタイムアウトを設定する (遅いクライアントでスレッドが永久に止まらないように)
 pub fn setSendTimeout(stream: std.net.Stream, ms: u32) void {
-    const tv = std.posix.timeval{ .sec = @intCast(ms / 1000), .usec = @intCast((ms % 1000) * 1000) };
-    std.posix.setsockopt(stream.handle, std.posix.SOL.SOCKET, std.posix.SO.SNDTIMEO, std.mem.asBytes(&tv)) catch {};
+    platform.setSendTimeout(stream.handle, ms);
 }
 
 /// 読めるデータが来るまで最大 timeout_ms 待つ。true = 読める (データまたは切断), false = 時間切れ。

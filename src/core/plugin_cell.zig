@@ -21,6 +21,7 @@
 //!   子 → Core : {"op":"done","state":"<hex>"}   (state はコミット済みの状態が変わった時だけ。Core が保持する)
 //!   Core → 子 : {"op":"restore","state":"<hex>"} → 子 : {"op":"restored"}   (起動し直した時に状態を書き戻す)
 const std = @import("std");
+const platform = @import("../common/platform.zig");
 const event_bus = @import("event_bus.zig");
 const ws = @import("../transport/ws_proto.zig");
 const log = @import("../common/log.zig");
@@ -103,6 +104,7 @@ pub const PluginCell = struct {
 
     /// 待ち受けを開き、manifest の購読を Core のバスに張り、子を起動して読み込ませる
     pub fn start(self: *PluginCell) !void {
+        if (platform.is_windows) return error.Unsupported; // 別プロセスへの隔離は Linux だけ (#108)
         if (std.fs.path.dirname(self.socket_path)) |d| try std.fs.cwd().makePath(d);
         std.fs.cwd().deleteFile(self.socket_path) catch {};
         const addr = try std.net.Address.initUnix(self.socket_path);
@@ -123,6 +125,7 @@ pub const PluginCell = struct {
     }
 
     pub fn stop(self: *PluginCell) void {
+        if (platform.is_windows) return; // 別プロセスへの隔離は Linux だけ (#108)
         if (!self.running.swap(false, .acq_rel)) return;
         // 配送中 (子が長いループの最中など) はコールバックがロックを持って子の返事を待っている。
         // ロックを取る前に子を止めてソケットを閉じ側にし、待っている読み込みを中断させる
@@ -139,6 +142,7 @@ pub const PluginCell = struct {
     }
 
     fn dropChild(self: *PluginCell, kill: bool) void {
+        if (platform.is_windows) return; // 別プロセスへの隔離は Linux だけ (#108)
         if (self.stream) |s| {
             if (!kill) ws.writeFrame(s, .close, "", false) catch {};
             std.posix.shutdown(s.handle, .both) catch {};
@@ -179,6 +183,7 @@ pub const PluginCell = struct {
 
     /// 子を起動し、名乗りを確かめ、検証済みの manifest と wasm を渡して読み込ませる (mutex を持って呼ぶ)
     fn spawnAndLoad(self: *PluginCell) !void {
+        if (platform.is_windows) return error.Unsupported; // 別プロセスへの隔離は Linux だけ (#108)
         var env = try std.process.getEnvMap(self.allocator);
         defer env.deinit();
         try env.put("WEAVE_CELL_TOKEN", &self.token);
@@ -362,6 +367,7 @@ pub const PluginCell = struct {
 
     /// 子のプロセスがまだ生きているか (終了していれば回収する)
     fn childAlive(self: *PluginCell) bool {
+        if (platform.is_windows) return false; // 別プロセスへの隔離は Linux だけ (#108)
         const c = self.child orelse return false;
         const r = std.posix.waitpid(c.id, std.posix.W.NOHANG);
         if (r.pid == c.id) {
@@ -373,6 +379,7 @@ pub const PluginCell = struct {
 
     /// 子がどう終わったか (殺す前に、もう終わっていれば回収して確かめる)。seccomp に止められると SIGSYS で終わる
     fn exitDescription(self: *PluginCell, buf: []u8) []const u8 {
+        if (platform.is_windows) return "unknown"; // 別プロセスへの隔離は Linux だけ (#108)
         const c = self.child orelse return "unknown";
         // ソケットが閉じた直後はまだ終わりきっていないことがあるので、少しだけ待つ
         var waited: u32 = 0;

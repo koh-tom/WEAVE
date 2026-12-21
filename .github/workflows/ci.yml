@@ -17,6 +17,28 @@ env:
   ZIG_VERSION: "0.15.2"
 
 jobs:
+  windows:
+    # Windows 版 (#108)。プラグインの別プロセス隔離 (seccomp) は Linux だけなので、ここでは本体・パネル・Wasm を確かめる
+    name: "🪟 Windows (build + smoke)"
+    runs-on: windows-latest
+    steps:
+      - name: Checkout (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Build
+        run: zig build
+
+      - name: "Smoke — kusa demo, WebSocket, panel start / stop"
+        shell: pwsh
+        run: ./tests/e2e/windows_smoke.ps1
+
   test:
     # ブランチ保護の必須チェックはこの名前で登録してある (変えるとマージできなくなる)
     name: "🧪 All Tests (zig build test_all)"

@@ -28,6 +28,7 @@
 //!                (Streamlabs Socket API のモック。Core の --streamlabs-url に向ける)
 
 const std = @import("std");
+const platform = @import("common/platform.zig");
 const ws = @import("transport/ws_proto.zig");
 const pattern = @import("core/pattern.zig");
 const ObsEgressNode = @import("builtin/obs.zig").ObsEgressNode;
@@ -394,10 +395,10 @@ fn mockClient(allocator: std.mem.Allocator, s: std.net.Stream, m: Mock) !void {
         } else if (std.mem.eql(u8, r.string, "DoAction")) {
             std.debug.print("[mock-streamerbot] DoAction {s}\n", .{f.payload});
             if (m.actions_log) |path| {
-                const fd = try std.posix.open(path, .{ .ACCMODE = .WRONLY, .APPEND = true, .CREAT = true }, 0o644);
-                defer std.posix.close(fd);
-                _ = try std.posix.write(fd, f.payload);
-                _ = try std.posix.write(fd, "\n");
+                const af = try platform.openAppend(path);
+                defer af.close();
+                try af.writeAll(f.payload);
+                try af.writeAll("\n");
             }
             try ws.writeFrame(s, .text, "{\"status\":\"ok\"}", false);
         }

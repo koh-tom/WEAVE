@@ -267,12 +267,24 @@ pub fn formatTime(buf: []u8, ts_ms: i64, tz: i64) []const u8 {
 /// ローカル時刻のずれ (秒)。TZ が "UTC" などの POSIX 形式ならそれを、無ければ /etc/localtime の末尾の
 /// POSIX TZ 文字列 (例: "JST-9") の標準時を使う。夏時間は扱わない (分からなければ UTC)
 pub fn localOffsetSeconds(allocator: std.mem.Allocator) i64 {
+    if (@import("builtin").os.tag == .windows) return windowsOffsetSeconds();
     if (std.posix.getenv("TZ")) |tz| {
         if (parsePosixOffset(tz)) |o| return o;
         const p = std.fmt.allocPrint(allocator, "/usr/share/zoneinfo/{s}", .{std.mem.trimLeft(u8, tz, ":")}) catch return 0;
         if (offsetFromTzif(allocator, p)) |o| return o;
     }
     return offsetFromTzif(allocator, "/etc/localtime") orelse 0;
+}
+
+/// Windows: いまのローカル時刻と UTC の差 (Bias は「UTC = ローカル + Bias 分」)
+const TIME_ZONE_INFORMATION = extern struct { Bias: i32, StandardName: [32]u16, StandardDate: [8]u16, StandardBias: i32, DaylightName: [32]u16, DaylightDate: [8]u16, DaylightBias: i32 };
+extern "kernel32" fn GetTimeZoneInformation(tz: *TIME_ZONE_INFORMATION) callconv(.winapi) u32;
+fn windowsOffsetSeconds() i64 {
+    var tz: TIME_ZONE_INFORMATION = undefined;
+    const r = GetTimeZoneInformation(&tz);
+    if (r == 0xFFFFFFFF) return 0;
+    const bias: i64 = tz.Bias + (if (r == 2) tz.DaylightBias else tz.StandardBias);
+    return -bias * 60;
 }
 
 fn offsetFromTzif(allocator: std.mem.Allocator, path: []const u8) ?i64 {

@@ -14,6 +14,8 @@ pub fn build(b: *std.Build) void {
 
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // Windows 版 (#108): WAMR は Windows の層 (platform/windows) を使い、Linux だけの実行ファイル (weave-cell など) は作らない
+    const is_windows = target.result.os.tag == .windows;
 
     // Wasmターゲットの設定
     const wasm_target = b.resolveTargetQuery(.{
@@ -36,7 +38,7 @@ pub fn build(b: *std.Build) void {
     const wamr_dir = "deps/wasm-micro-runtime";
 
     // WAMRのインクルードパス (共通)
-    const wamr_include_paths = &[_][]const u8{
+    const wamr_include_paths_linux = &[_][]const u8{
         "core/iwasm/include",
         "core/iwasm/common",
         "core/iwasm/interpreter",
@@ -50,7 +52,7 @@ pub fn build(b: *std.Build) void {
     };
 
     // WAMRの定義 (共通)
-    const wamr_defines = &.{
+    const wamr_defines_linux: []const []const u8 = &.{
         "-D_GNU_SOURCE",
         "-DBH_PLATFORM_LINUX",
         "-DWASM_ENABLE_INTERP=1",
@@ -67,7 +69,7 @@ pub fn build(b: *std.Build) void {
     };
 
     // WAMRのソースファイル (共通)
-    const wamr_sources = &[_][]const u8{
+    const wamr_sources_linux = &[_][]const u8{
         "core/iwasm/common/wasm_application.c",
         "core/iwasm/common/wasm_runtime_common.c",
         "core/iwasm/common/wasm_native.c",
@@ -103,6 +105,70 @@ pub fn build(b: *std.Build) void {
         "core/iwasm/common/wasm_c_api.c",
     };
 
+    // Windows 用 (WAMR の shared_platform.cmake と同じ選び方。WASI は使わないので win_file.c は入れない)
+    const wamr_include_paths_windows = &[_][]const u8{
+        "core/iwasm/include",
+        "core/iwasm/common",
+        "core/iwasm/interpreter",
+        "core/shared/utils",
+        "core/shared/platform/windows",
+        "core/shared/platform/include",
+        "core/shared/mem-alloc",
+    };
+    const wamr_defines_windows: []const []const u8 = &.{
+        "-DBH_PLATFORM_WINDOWS",
+        // ハードウェアの境界検査は MSVC の SEH (__try) を使うので切る。ソフトウェアの境界検査になる (安全さは同じ)
+        "-DWASM_DISABLE_HW_BOUND_CHECK=1",
+        "-DHAVE_STRUCT_TIMESPEC",
+        "-D_WINSOCK_DEPRECATED_NO_WARNINGS",
+        "-DWASM_ENABLE_INTERP=1",
+        "-DWASM_ENABLE_AOT=0",
+        "-DWASM_ENABLE_LIBC_BUILTIN=0",
+        "-DWASM_ENABLE_LIBC_WASI=0",
+        "-DWASM_ENABLE_FAST_INTERP=1",
+        "-DWASM_ENABLE_INSTRUCTION_METERING=1",
+        "-DBH_MALLOC=wasm_runtime_malloc",
+        "-DBH_FREE=wasm_runtime_free",
+        "-fno-sanitize=alignment",
+    };
+    const wamr_sources_windows = &[_][]const u8{
+        "core/iwasm/common/wasm_application.c",
+        "core/iwasm/common/wasm_runtime_common.c",
+        "core/iwasm/common/wasm_native.c",
+        "core/iwasm/common/wasm_exec_env.c",
+        "core/iwasm/common/wasm_memory.c",
+        "core/iwasm/common/wasm_loader_common.c",
+        "core/iwasm/interpreter/wasm_interp_fast.c",
+        "core/iwasm/interpreter/wasm_runtime.c",
+        "core/iwasm/interpreter/wasm_loader.c",
+        "core/shared/platform/windows/platform_init.c",
+        "core/shared/platform/windows/win_clock.c",
+        "core/shared/platform/windows/win_malloc.c",
+        "core/shared/platform/windows/win_memmap.c",
+        "core/shared/platform/windows/win_socket.c",
+        "core/shared/platform/windows/win_thread.c",
+        "core/shared/platform/windows/win_time.c",
+        "core/shared/platform/windows/win_util.c",
+        "core/shared/platform/common/memory/mremap.c",
+        "core/shared/mem-alloc/mem_alloc.c",
+        "core/shared/mem-alloc/ems/ems_alloc.c",
+        "core/shared/mem-alloc/ems/ems_gc.c",
+        "core/shared/mem-alloc/ems/ems_kfc.c",
+        "core/shared/mem-alloc/ems/ems_hmu.c",
+        "core/shared/utils/bh_common.c",
+        "core/shared/utils/bh_list.c",
+        "core/shared/utils/bh_log.c",
+        "core/shared/utils/bh_queue.c",
+        "core/shared/utils/bh_vector.c",
+        "core/shared/utils/bh_leb128.c",
+        "core/shared/utils/runtime_timer.c",
+        "core/shared/utils/uncommon/bh_read_file.c",
+        "core/iwasm/common/wasm_c_api.c",
+    };
+    const wamr_include_paths: []const []const u8 = if (is_windows) wamr_include_paths_windows else wamr_include_paths_linux;
+    const wamr_defines: []const []const u8 = if (is_windows) wamr_defines_windows else wamr_defines_linux;
+    const wamr_sources: []const []const u8 = if (is_windows) wamr_sources_windows else wamr_sources_linux;
+
     // --- ヘルパー: WAMR設定を実行ファイルに適用 ---
     const addWamrDeps = struct {
         fn apply(bb: *std.Build, exe_target: *std.Build.Step.Compile, dir: []const u8, includes: []const []const u8, sources: []const []const u8, defines: anytype) void {
@@ -116,6 +182,12 @@ pub fn build(b: *std.Build) void {
                 });
             }
             exe_target.linkLibC();
+            if (exe_target.rootModuleTarget().os.tag == .windows) {
+                // WAMR の MASM 版の代わり (Intel 構文の GNU as で書き写したもの)
+                exe_target.addAssemblyFile(bb.path("src/platform/invokeNative_win64.S"));
+                exe_target.linkSystemLibrary("ws2_32");
+                return;
+            }
             exe_target.linkSystemLibrary("m");
             exe_target.linkSystemLibrary("dl");
             exe_target.linkSystemLibrary("pthread");
@@ -251,7 +323,8 @@ pub fn build(b: *std.Build) void {
     cell_exe.use_lld = true;
     // プラグインのセル (段階 2) は子の中で WAMR を動かす
     addWamrDeps(b, cell_exe, wamr_dir, wamr_include_paths, wamr_sources, wamr_defines);
-    b.installArtifact(cell_exe);
+    // プラグインを別プロセスに隔離する weave-cell は seccomp を使うので Linux だけ (Windows はプロセス内の Wasm だけで動かす)
+    if (!is_windows) b.installArtifact(cell_exe);
 
     // --- 既存ツール (Streamer.bot) とのブリッジ (互換戦略 C) ---
     const bridge_exe = b.addExecutable(.{
