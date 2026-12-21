@@ -232,7 +232,7 @@ fn readReq(a: std.mem.Allocator, stream: std.net.Stream) !Req {
     var len: usize = 0;
     const head_end = while (true) {
         if (len >= buf.len) return error.HeaderTooLarge;
-        const n = try stream.read(buf[len..]);
+        const n = try platform.sockRead(stream, buf[len..]);
         if (n == 0) return error.EndOfStream;
         len += n;
         if (std.mem.indexOf(u8, buf[0..len], "\r\n\r\n")) |e| break e;
@@ -257,7 +257,7 @@ fn readReq(a: std.mem.Allocator, stream: std.net.Stream) !Req {
     @memcpy(body[0..have], buf[head_end + 4 .. head_end + 4 + have]);
     var got = have;
     while (got < content_length) {
-        const n = try stream.read(body[got..]);
+        const n = try platform.sockRead(stream, body[got..]);
         if (n == 0) return error.EndOfStream;
         got += n;
     }
