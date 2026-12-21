@@ -638,7 +638,7 @@ fn apiStartWindows(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) void
     const dir = platform.selfExeDir(&dir_buf) catch return fail(a, stream, "WEAVE を起動できませんでした");
     const exe = std.fs.path.join(p.gpa, &.{ dir, platform.exeName("WEAVE") }) catch return fail(a, stream, "WEAVE を起動できませんでした");
     defer p.gpa.free(exe);
-    std.fs.cwd().access(exe, .{}) catch return fail(a, stream, "WEAVE.exe が見つかりません (weave.exe と同じフォルダに置いてください)");
+    std.fs.cwd().access(exe, .{}) catch return fail(a, stream, "weave-core.exe が見つかりません (weave.exe と同じフォルダに置いてください)");
     var env = std.process.getEnvMap(a) catch return fail(a, stream, "WEAVE を起動できませんでした");
     if (p.opts.core_token == null) env.put("WEAVE_DASHBOARD_TOKEN", &p.child_token) catch {};
     env.put("WEAVE_STOP_ON_STDIN", "1") catch {};

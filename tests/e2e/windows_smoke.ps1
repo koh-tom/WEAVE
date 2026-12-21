@@ -1,5 +1,6 @@
 # Windows の動作確認 (#108)。GitHub Actions の windows-latest で動かす
-#   1. WEAVE.exe で kusa デモ: チャットの「草」で OBS への要求が出る (プラグインは Wasm の中で動く)
+#   (Windows は大文字・小文字を区別しないので、Core は weave-core.exe。コマンドは weave.exe)
+#   1. weave-core.exe で kusa デモ: チャットの「草」で OBS への要求が出る (プラグインは Wasm の中で動く)
 #   2. weave.exe topic echo で WebSocket につながり、稼働状態が届く
 #   3. パネル (weave.exe gui) から WEAVE を起動し、止める。静かに止まり、WEAVE.exe が残らない
 $ErrorActionPreference = "Stop"
@@ -24,12 +25,12 @@ function WaitFor($what, $seconds, [scriptblock]$cond) {
 }
 
 # --- 1 ---
-$core = Start-Process -FilePath "$bin\WEAVE.exe" -WorkingDirectory $dir -PassThru -NoNewWindow `
+$core = Start-Process -FilePath "$bin\weave-core.exe" -WorkingDirectory $dir -PassThru -NoNewWindow `
   -RedirectStandardOutput "$dir\core.out" -RedirectStandardError "$dir\core.err" `
   -ArgumentList @("--mock-twitch", "$repo\demo\scenarios\kusa.jsonl", "--mock-obs", "--mock-obs-file", "$dir\obs.jsonl",
     "--dash-port", "3190", "--node-port", "8190", "--gate-port", "4490", "--dashboard-token", "wintok", "$repo\wasm-apps\kusa_node.wasm")
 $procs += $core
-WaitFor "WEAVE.exe ready" 30 { (Get-Content "$dir\core.err", "$dir\core.out" -Raw -ErrorAction SilentlyContinue) -match "Ready in" }
+WaitFor "weave-core.exe ready" 30 { (Get-Content "$dir\core.err", "$dir\core.out" -Raw -ErrorAction SilentlyContinue) -match "Ready in" }
 WaitFor "kusa shows the overlay in OBS" 30 { (Get-Content "$dir\obs.jsonl" -Raw) -match '"sceneItemEnabled":true' }
 Write-Host "ok 1: kusa demo on Windows (plugin in Wasm, OBS request sent)"
 
@@ -61,7 +62,7 @@ $r = Invoke-RestMethod -Method Post -Uri "$u/api/stop" -Headers $h -ContentType 
 if (-not $r.ok) { Fail "stop was refused" }
 if ($r.forced) { Fail "WEAVE did not stop by itself (had to be killed)" }
 WaitFor "the panel shows it stopped" 15 { $s = Invoke-RestMethod -Uri "$u/api/state" -Headers $h; (-not $s.managed) -and ($s.last_exit -eq "止めました") }
-WaitFor "no WEAVE.exe left" 15 { -not (Get-Process -Name WEAVE -ErrorAction SilentlyContinue) }
+WaitFor "no weave-core.exe left" 15 { -not (Get-Process -Name weave-core -ErrorAction SilentlyContinue) }
 Stop-Process -Id $gui.Id -Force
 Write-Host "ok 3: the panel starts and stops WEAVE cleanly; nothing is left running"
 Write-Host "PASS"
