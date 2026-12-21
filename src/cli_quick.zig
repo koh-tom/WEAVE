@@ -456,6 +456,75 @@ fn obsConfigPath(allocator: std.mem.Allocator) ?[]const u8 {
     return std.fs.path.join(allocator, &.{ xdg, rel }) catch null;
 }
 
+pub const SetupResult = struct {
+    /// 見つけた OBS の WebSocket 設定ファイル (見つからなければ null)
+    config_path: ?[]const u8 = null,
+    server_enabled: bool = false,
+    port: u16 = 4455,
+    auth: bool = false,
+    connected: bool = false,
+    scenes: usize = 0,
+    /// つながらなかった理由 (人の言葉で)
+    problem: ?[]const u8 = null,
+};
+
+/// weave setup の中身 (パネルの「OBS とつなぐ」も使う, #112): OBS の WebSocket 設定を読み、つながるかを確かめ、
+/// weave.json に接続先を書く (ほかの設定は残す)。つながらなくても書く (OBS を後から起動すればつながる)
+pub fn obsSetup(allocator: std.mem.Allocator) !SetupResult {
+    var r = SetupResult{};
+    var cfg = ObsWsConfig{};
+    if (obsConfigPath(allocator)) |p| {
+        if (std.fs.cwd().readFileAlloc(allocator, p, 1 << 20)) |bytes| {
+            if (std.json.parseFromSliceLeaky(ObsWsConfig, allocator, bytes, .{ .ignore_unknown_fields = true })) |c| {
+                cfg = c;
+                r.config_path = p;
+            } else |_| {}
+        } else |_| {}
+    }
+    r.server_enabled = cfg.server_enabled;
+    r.port = cfg.server_port;
+    r.auth = cfg.auth_required;
+    const password: ?[]const u8 = if (cfg.auth_required) cfg.server_password else null;
+
+    if (probeObs(allocator, cfg.server_port, password)) |scenes| {
+        r.connected = true;
+        r.scenes = scenes;
+    } else |err| {
+        r.problem = switch (err) {
+            error.ConnectionRefused => if (r.config_path == null)
+                "OBS の設定が見つからず、OBS にもつながりません。OBS を一度起動して「ツール → WebSocket サーバー設定」を開いてください"
+            else if (!r.server_enabled)
+                "OBS の WebSocket サーバーが無効です。OBS の「ツール → WebSocket サーバー設定」で「WebSocket サーバーを有効にする」にチェックを入れてください"
+            else
+                "OBS が起動していません。OBS を起動すれば、WEAVE は自動でつながります",
+            error.AuthenticationFailed, error.PasswordRequired => "パスワードが合いません。OBS の「ツール → WebSocket サーバー設定」を確かめてください",
+            else => @errorName(err),
+        };
+    }
+
+    var root = std.json.ObjectMap.init(allocator);
+    if (std.fs.cwd().readFileAlloc(allocator, "weave.json", 1 << 20)) |bytes| {
+        if (std.json.parseFromSliceLeaky(std.json.Value, allocator, bytes, .{})) |v| {
+            if (v == .object) root = v.object;
+        } else |_| {}
+    } else |_| {}
+    try root.put("obs_host", .{ .string = "127.0.0.1" });
+    try root.put("obs_port", .{ .integer = cfg.server_port });
+    try root.put("obs_password", .{ .string = if (password) |p| p else "" });
+    const text = try std.fmt.allocPrint(allocator, "{f}\n", .{std.json.fmt(std.json.Value{ .object = root }, .{ .whitespace = .indent_2 })});
+    try std.fs.cwd().writeFile(.{ .sub_path = "weave.json", .data = text });
+    return r;
+}
+
+/// weave.json に OBS の接続先が書いてあるか (パネルが「OBS とつなぐ」を勧めるかどうかに使う)
+pub fn obsConfigured(allocator: std.mem.Allocator) bool {
+    const bytes = std.fs.cwd().readFileAlloc(allocator, "weave.json", 1 << 20) catch return false;
+    defer allocator.free(bytes);
+    const v = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{}) catch return false;
+    defer v.deinit();
+    return v.value == .object and v.value.object.get("obs_port") != null;
+}
+
 /// OBS に実際につないで、シーンの数を返す
 fn probeObs(allocator: std.mem.Allocator, port: u16, password: ?[]const u8) !usize {
     const addr = try std.net.Address.parseIp("127.0.0.1", port);
@@ -474,7 +543,8 @@ fn probeObs(allocator: std.mem.Allocator, port: u16, password: ?[]const u8) !usi
         try w.print("{f}", .{std.json.fmt(.{ .op = 1, .d = .{ .rpcVersion = 1, .authentication = secret[0..], .eventSubscriptions = 0 } }, .{})});
     } else try w.print("{{\"op\":1,\"d\":{{\"rpcVersion\":1,\"eventSubscriptions\":0}}}}", .{});
     try ws.writeFrame(s, .text, w.buffered(), true);
-    const ident = try ws.readMessage(s, allocator, 1 << 20);
+    // 認証に失敗すると OBS は閉じる (close フレームを送らずに切ることもある)
+    const ident = ws.readMessage(s, allocator, 1 << 20) catch return error.AuthenticationFailed;
     if (ident.opcode == .close) return error.AuthenticationFailed;
     try ws.writeFrame(s, .text, "{\"op\":6,\"d\":{\"requestType\":\"GetSceneList\",\"requestId\":\"setup\"}}", true);
     const res = try ws.readMessage(s, allocator, 4 << 20);
@@ -499,56 +569,28 @@ pub fn cmdSetup(allocator: std.mem.Allocator, args: []const []const u8) !void {
     const out = &w.interface;
     try out.print("WEAVE のセットアップ\n\n", .{});
 
-    var cfg = ObsWsConfig{};
-    var found = false;
-    if (obsConfigPath(allocator)) |p| {
-        if (std.fs.cwd().readFileAlloc(allocator, p, 1 << 20)) |bytes| {
-            if (std.json.parseFromSliceLeaky(ObsWsConfig, allocator, bytes, .{ .ignore_unknown_fields = true })) |c| {
-                cfg = c;
-                found = true;
-                try out.print("  [ok] OBS の WebSocket 設定を見つけました ({s})\n", .{p});
-            } else |_| {}
-        } else |_| {}
-    }
-    if (!found) {
+    const r = try obsSetup(allocator);
+    if (r.config_path) |p| {
+        try out.print("  [ok] OBS の WebSocket 設定を見つけました ({s})\n", .{p});
+    } else {
         try out.print(
             \\  [!] OBS の WebSocket 設定が見つかりません。
             \\      OBS を一度起動し、メニューの「ツール → WebSocket サーバー設定」を開いてください。
             \\
         , .{});
-    } else if (!cfg.server_enabled) {
+    }
+    if (r.config_path != null and !r.server_enabled) {
         try out.print(
             \\  [!] OBS の WebSocket サーバーが無効です。
             \\      OBS の「ツール → WebSocket サーバー設定」で「WebSocket サーバーを有効にする」にチェックを入れてください。
             \\
         , .{});
     }
-    const password: ?[]const u8 = if (cfg.auth_required) cfg.server_password else null;
-
-    // つながるか確かめる
-    if (probeObs(allocator, cfg.server_port, password)) |scenes| {
-        try out.print("  [ok] OBS につながりました (ポート {d}、シーン {d} 個)\n", .{ cfg.server_port, scenes });
-    } else |err| {
-        const hint: []const u8 = switch (err) {
-            error.ConnectionRefused => "OBS が起動していないか、WebSocket サーバーが無効です",
-            error.AuthenticationFailed, error.PasswordRequired => "パスワードが合いません。OBS の WebSocket サーバー設定を確かめてください",
-            else => @errorName(err),
-        };
-        try out.print("  [!] OBS につながりませんでした: {s}\n      (設定は書いておくので、OBS を起動してから weave up で大丈夫です)\n", .{hint});
+    if (r.connected) {
+        try out.print("  [ok] OBS につながりました (ポート {d}、シーン {d} 個)\n", .{ r.port, r.scenes });
+    } else {
+        try out.print("  [!] OBS につながりませんでした: {s}\n      (設定は書いておくので、OBS を起動してから weave up で大丈夫です)\n", .{r.problem orelse "?"});
     }
-
-    // weave.json に書く (ほかの設定は残す)
-    var root = std.json.ObjectMap.init(allocator);
-    if (std.fs.cwd().readFileAlloc(allocator, "weave.json", 1 << 20)) |bytes| {
-        if (std.json.parseFromSliceLeaky(std.json.Value, allocator, bytes, .{})) |v| {
-            if (v == .object) root = v.object;
-        } else |_| {}
-    } else |_| {}
-    try root.put("obs_host", .{ .string = "127.0.0.1" });
-    try root.put("obs_port", .{ .integer = cfg.server_port });
-    try root.put("obs_password", .{ .string = if (password) |p| p else "" });
-    const text = try std.fmt.allocPrint(allocator, "{f}\n", .{std.json.fmt(std.json.Value{ .object = root }, .{ .whitespace = .indent_2 })});
-    try std.fs.cwd().writeFile(.{ .sub_path = "weave.json", .data = text });
     try out.print("  [ok] weave.json に OBS の接続先を書きました (パスワードを含むので人に渡さないでください)\n", .{});
 
     try out.print(

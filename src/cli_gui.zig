@@ -338,6 +338,7 @@ fn handleConn(p: *Panel, conn: std.net.Server.Connection) void {
     if (post and eq(u8, req.path, "/api/start")) return apiStart(p, a, conn.stream);
     if (post and eq(u8, req.path, "/api/stop")) return apiStop(p, a, conn.stream);
     if (post and eq(u8, req.path, "/api/obs")) return apiObs(a, conn.stream, req);
+    if (post and eq(u8, req.path, "/api/obs/setup")) return apiObsSetup(a, conn.stream);
     if (post and eq(u8, req.path, "/api/wrap")) return apiWrap(a, conn.stream, req);
     if (post and eq(u8, req.path, "/api/wrap/lock")) return apiWrapLock(a, conn.stream, req);
     respond(conn.stream, 404, "Not Found", "text/plain", "not found");
@@ -468,7 +469,7 @@ fn apiState(p: *Panel, a: std.mem.Allocator, stream: std.net.Stream) !void {
         .candidates = candidates,
         .catalog = try findCatalog(a, &store),
         .history = hw.written(),
-        .obs = .{ .locked = quick.obsLocked(), .advice = quick.obsLockAdvice(a) },
+        .obs = .{ .locked = quick.obsLocked(), .advice = quick.obsLockAdvice(a), .configured = quick.obsConfigured(a) },
         .wraps = quick.listWraps(a) catch &.{},
         .log = tailLog(a),
         .cwd = std.fs.cwd().realpathAlloc(a, ".") catch ".",
@@ -547,6 +548,23 @@ fn apiObs(a: std.mem.Allocator, stream: std.net.Stream, req: Req) void {
     quick.applyObsLock(a, plan, b.lock) catch return fail(a, stream, "OBS の設定を書けませんでした");
     std.debug.print("weave gui: OBS を{s}しました\n", .{if (b.lock) "ロック" else "ロック解除"});
     respondJson(a, stream, .{ .ok = true, .locked = b.lock });
+}
+
+/// OBS とつなぐ (weave setup と同じ, #112): OBS の WebSocket 設定を読み、つながるか確かめ、weave.json に書く。
+/// パスワードは画面に返さない
+fn apiObsSetup(a: std.mem.Allocator, stream: std.net.Stream) void {
+    const r = quick.obsSetup(a) catch return fail(a, stream, "weave.json を書けませんでした");
+    std.debug.print("weave gui: OBS の接続先を weave.json に書きました ({s})\n", .{if (r.connected) "つながりました" else r.problem orelse "?"});
+    respondJson(a, stream, .{
+        .ok = true,
+        .found = r.config_path != null,
+        .enabled = r.server_enabled,
+        .port = r.port,
+        .auth = r.auth,
+        .connected = r.connected,
+        .scenes = r.scenes,
+        .problem = r.problem,
+    });
 }
 
 /// ラップしたツールの宣言を変える (#85): {name, on_excess: "warn"|"pause"} か {name, rate: 回数}。
