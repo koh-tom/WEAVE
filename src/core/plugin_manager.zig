@@ -245,6 +245,87 @@ pub const PluginManager = struct {
         self.prepareSpare(meta);
     }
 
+    /// 動いているプラグインのコードを差し替える (#33)。呼ぶ側 (Core.reloadPlugin) が署名・承認を確かめ、
+    /// 権限が前と同じであることを確かめてから呼ぶ。購読はそのまま使い続ける。
+    ///
+    /// - 配送と自動再起動はプラグインの WasmSubscriber.mutex の中で走るので、それを持って差し替える
+    /// - 状態領域の大きさが変わっていなければ、それまでの状態を新しいコードに引き継ぐ
+    /// - 落ちて止まっていたプラグインも、差し替えたらもう一度動かす (直したコードを試せるように)
+    /// - 失敗したら何も変えずに error を返す。成功したら module / wasm_buffer / parsed の所有権を取る
+    pub fn swapCode(self: *PluginManager, meta: *PluginMetadata, module: wamr.wasm_module_t, wasm_buffer: []const u8, parsed: std.json.Parsed(manifest.Manifest)) !void {
+        const sub = if (meta.subscriber) |*s| s else return error.NotReloadable;
+        sub.mutex.lock();
+        defer sub.mutex.unlock();
+
+        const runtime = self.runtime orelse return error.RuntimeNotSet;
+        const new_inst = try runtime.instantiateLimited(module, self.wasm_stack_size, self.wasm_heap_size, parsed.value.limits.memory_pages);
+        errdefer wamr.wasm_runtime_deinstantiate(new_inst);
+        const env = wamr.wasm_runtime_create_exec_env(new_inst, 16384);
+        if (env == null) return error.ExecEnvFailed;
+        defer wamr.wasm_runtime_destroy_exec_env(env);
+
+        // 表のキーを新インスタンスへ付け替える (Host API はインスタンスからメタデータを引く)
+        {
+            self.plugins_mutex.lock();
+            defer self.plugins_mutex.unlock();
+            try self.plugins.put(new_inst, meta);
+            _ = self.plugins.remove(meta.instance);
+        }
+
+        // ここから先は失敗しない
+        const old_inst = meta.instance;
+        const old_spare = meta.spare;
+        const old_module = meta.module;
+        const old_buffer = meta.wasm_buffer;
+        var old_parsed = meta.manifest_parsed;
+        // それまでの状態を控える (新しいコードの on_init の後に、大きさが同じなら書き戻す)
+        var saved: [4096]u8 = undefined;
+        const saved_len: usize = if (sub.committedState()) |st| if (st.len <= saved.len) blk: {
+            @memcpy(saved[0..st.len], st);
+            break :blk st.len;
+        } else 0 else 0;
+
+        meta.instance = new_inst;
+        meta.spare = null;
+        meta.module = module;
+        meta.wasm_buffer = wasm_buffer;
+        meta.manifest_parsed = parsed;
+        sub.updateInstance(new_inst);
+        sub.applyManifest(&meta.manifest_parsed.value);
+        meta.rate_limiter = RateLimiter.init(parsed.value.rate_limit_eps);
+
+        // もう一度動かす: 止めた印・失敗の記録・毒メッセージの記録を消す
+        sub.breaker = .closed;
+        sub.restart_pending = false;
+        sub.consecutive_failures = 0;
+        sub.fault_times = [_]i64{0} ** 16;
+        sub.fault_pos = 0;
+        sub.poison.clearRetainingCapacity();
+
+        if (wamr.wasm_runtime_lookup_function(new_inst, "on_init")) |func| {
+            WasmSubscriber.setInstructionLimit(env, parsed.value.limits.max_init_instructions);
+            var argv = [_]u32{0};
+            _ = wamr.wasm_runtime_call_wasm(env, func, 0, &argv);
+        }
+        sub.state_valid = false;
+        sub.state_len = 0;
+        sub.discoverState(env);
+        if (saved_len > 0 and saved_len == sub.state_len) {
+            @memcpy(sub.state_commit, saved[0..saved_len]);
+            sub.state_valid = true;
+            sub.restoreState(env);
+        }
+
+        if (old_spare) |sp| wamr.wasm_runtime_deinstantiate(sp);
+        wamr.wasm_runtime_deinstantiate(old_inst);
+        wamr.wasm_runtime_unload(old_module);
+        self.allocator.free(old_buffer);
+        old_parsed.deinit();
+
+        if (sub.bus.graph) |g| g.updateNodeStatus(meta.node_id, .active);
+        self.prepareSpare(meta);
+    }
+
     /// 再起動できなかったノードを停止扱いにする。旧インスタンスは有効なまま map に残るので
     /// 以後の配送で破棄済みメモリに触れることはなく、終了時の deinit で正しく解放される。
     fn quarantine(self: *PluginManager, meta: *PluginMetadata, bus: *event_bus.EventBus) void {

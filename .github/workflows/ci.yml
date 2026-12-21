@@ -148,6 +148,9 @@ jobs:
       - name: E2E — egress cell as a separate process survives kill -9 (ADR-010 stage 1)
         run: ./tests/e2e/egress_isolation.sh
 
+      - name: E2E — plugin swap while running (same checks as loading; refused when permissions change; no leaks)
+        run: ./tests/e2e/hot_reload.sh
+
       - name: E2E — Wasm plugins in their own processes, checked by Core (ADR-010 stage 2)
         run: ./tests/e2e/plugin_isolation.sh
 

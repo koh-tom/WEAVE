@@ -755,7 +755,7 @@ fn buildPlugins(allocator: std.mem.Allocator, root: []const u8) bool {
 
 pub fn cmdDev(allocator: std.mem.Allocator, args: []const []const u8) !void {
     if (args.len < 1 or !validName(args[0])) {
-        std.debug.print("usage: weave dev <name>   (wasm-apps/<name>.zig をビルドして起動し、保存するたびに作り直す)\n", .{});
+        std.debug.print("usage: weave dev <name>   (wasm-apps/<name>.zig をビルドして起動し、保存するたびに作り直して差し替える)\n", .{});
         std.process.exit(2);
     }
     const name = args[0];
@@ -767,45 +767,59 @@ pub fn cmdDev(allocator: std.mem.Allocator, args: []const []const u8) !void {
         std.debug.print("weave dev: {s} がありません。先に weave init {s} でひな形を作ってください\n", .{ src, name });
         std.process.exit(1);
     }
-    const exe = try std.fmt.allocPrint(allocator, "{s}/zig-out/bin/WEAVE", .{root});
+    const exe = try std.fmt.allocPrint(allocator, "{s}/zig-out/bin/{s}", .{ root, platform.exeName("WEAVE") });
     const real_obs = if (std.fs.cwd().access("weave.json", .{})) |_| true else |_| false;
 
     std.debug.print(
         \\weave dev {s}
-        \\  保存するたびに作り直して起動し直します (Ctrl+C で終了)
+        \\  保存するたびに作り直し、動いている WEAVE のプラグインを差し替えます (Ctrl+C で終了)
+        \\  (manifest を変えたときだけ、権限が変わりうるので WEAVE ごと起動し直します)
         \\  OBS: {s}
         \\  Inspector: http://127.0.0.1:3030  (左の「テスト用チャット」から試せます)
         \\
     , .{ name, if (real_obs) "weave.json の OBS につなぎます" else "OBS なし (送った操作を mock_obs_received.jsonl に記録)" });
 
+    // WEAVE は --watch-plugins で動かし、ソースを変えたらビルドだけする (WEAVE が新しい .wasm を見つけて差し替える。
+    // OBS とのつながり・Inspector・プラグインの状態はそのまま)。manifest を変えたときは権限が変わりうるので起動し直す (#33)
     var child: ?std.process.Child = null;
-    var last: i128 = -1;
+    var last_src: i128 = -1;
+    var last_manifest: i128 = -1;
     while (true) {
-        const now_m = @max(mtime(src), mtime(manifest));
-        if (now_m != last) {
-            last = now_m;
+        const src_m = mtime(src);
+        const man_m = mtime(manifest);
+        if (src_m != last_src or man_m != last_manifest) {
+            const manifest_changed = man_m != last_manifest;
+            last_src = src_m;
+            last_manifest = man_m;
             std.debug.print("\n[dev] ビルドしています...\n", .{});
             if (!buildPlugins(allocator, root)) {
-                std.debug.print("[dev] ビルドに失敗しました。直して保存すると、もう一度試します\n", .{});
+                std.debug.print("[dev] ビルドに失敗しました。直して保存すると、もう一度試します (動いているものはそのまま)\n", .{});
+            } else if (child != null and !manifest_changed) {
+                std.debug.print("[dev] ビルドしました。WEAVE が新しいコードに差し替えます (ログの「差し替えました」を見てください)\n", .{});
             } else {
                 if (child) |*c| {
                     _ = c.kill() catch {};
                     child = null;
                 }
-                var argv = std.ArrayListUnmanaged([]const u8){};
-                try argv.appendSlice(allocator, &.{ exe, "--no-twitch", "--approval-mode", "off" });
-                if (!real_obs) try argv.append(allocator, "--mock-obs");
-                try argv.append(allocator, wasm);
-                var c = std.process.Child.init(argv.items, allocator);
-                c.cwd = root;
-                c.spawn() catch |err| {
-                    std.debug.print("[dev] 起動できません: {any}\n", .{err});
-                    continue;
-                };
-                child = c;
-                std.debug.print("[dev] 起動しました: {s}\n", .{wasm});
+                child = startDevWeave(allocator, exe, root, wasm, real_obs);
             }
         }
         std.Thread.sleep(400 * std.time.ns_per_ms);
     }
+}
+
+fn startDevWeave(allocator: std.mem.Allocator, exe: []const u8, root: []const u8, wasm: []const u8, real_obs: bool) ?std.process.Child {
+    var argv = std.ArrayListUnmanaged([]const u8){};
+    defer argv.deinit(allocator);
+    argv.appendSlice(allocator, &.{ exe, "--no-twitch", "--approval-mode", "off", "--watch-plugins" }) catch return null;
+    if (!real_obs) argv.append(allocator, "--mock-obs") catch return null;
+    argv.append(allocator, wasm) catch return null;
+    var c = std.process.Child.init(argv.items, allocator);
+    c.cwd = root;
+    c.spawn() catch |err| {
+        std.debug.print("[dev] 起動できません: {any}\n", .{err});
+        return null;
+    };
+    std.debug.print("[dev] 起動しました: {s}\n", .{wasm});
+    return c;
 }

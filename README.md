@@ -100,12 +100,20 @@ WEAVE の下に入ります (ツールの中身は変えません)。WEAVE は O
 
 ```bash
 ./weave init my_bot                     # wasm-apps/my_bot.zig と manifest (my_bot.json) ができる
-./weave dev my_bot                      # ビルドして起動。保存するたびに作り直して起動し直す
+./weave dev my_bot                      # ビルドして起動。保存するたびに作り直し、WEAVE を止めずに差し替える
                                         # (weave setup 済みなら本物の OBS、まだなら OBS なしで送った操作をファイルに記録)
 ```
 
 Inspector の「テスト用チャット」から試せます。書くのは「何を受け取り、何を出すか」の宣言とロジックだけで、
 OBS やチャットの API を個別に調べる必要はありません。
+
+**差し替え (`--watch-plugins`)。** 読み込んだプラグインの `.wasm` / manifest / `.sig` が書き換わると、WEAVE を止めずに
+新しいコードに差し替えます (`weave dev` はこれを使います。OBS とのつながりや、プラグインの状態はそのまま)。
+
+- 起動時と同じ検証 (署名・承認) を通ったものだけを入れる。通らなければ前のコードが動き続ける
+- **権限 (publish / subscribe / data_access)・名前・セルが変わっていたら差し替えない。** 承認し直しが要るので、WEAVE を起動し直す
+- 結果は `core.node.reloaded` / `core.node.reload_failed` で出る (`weave topic echo 'core.node.#'`)
+- 開発向けの機能で、既定はオフ。配信中に知らないうちにコードが変わらないように
 
 ### プラグインを入れる
 

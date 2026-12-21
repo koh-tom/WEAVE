@@ -303,6 +303,81 @@ pub const Core = struct {
         std.debug.print("Core: Loaded plugin '{s}' (Node {}) in its own process\n", .{ name, node_id });
     }
 
+    /// 動いているプラグインを、ディスク上の新しい .wasm / manifest に差し替える (#33)。
+    /// 読み込みと同じ検証 (署名・承認) を通ったうえで、実際に効く権限が前とまったく同じときだけ差し替える。
+    /// 権限が変わっていたら差し替えない (承認し直しのため、WEAVE を起動し直してもらう)。
+    /// 結果は core.node.reloaded / core.node.reload_failed で知らせる。失敗しても古いコードが動き続ける
+    pub fn reloadPlugin(self: *Core, node_id: u32) void {
+        const meta = self.pm.findByNodeIdLocked(node_id) orelse return;
+        const name = self.allocator.dupe(u8, meta.manifest_parsed.value.name) catch return;
+        defer self.allocator.free(name);
+        const t0 = std.time.microTimestamp();
+        if (self.reloadPluginInner(meta)) |_| {
+            const us: u64 = @intCast(@max(0, std.time.microTimestamp() - t0));
+            log.info("Reload: '{s}' (Node {}) を新しいコードに差し替えました ({d} ms)", .{ name, node_id, us / 1000 });
+            var buf: [256]u8 = undefined;
+            var w = std.io.Writer.fixed(&buf);
+            w.print("{f}", .{std.json.fmt(.{ .node_id = node_id, .name = name, .reason = "code_changed", .took_us = us }, .{})}) catch {};
+            self.bus.publish("core.node.reloaded", w.buffered(), .Transient, 0) catch {};
+        } else |err| {
+            const reason: []const u8 = switch (err) {
+                error.SignatureRejected => "署名を確かめられません (古いコードのまま動かします)",
+                error.ApprovalRequired => "承認したときから権限が増えています (古いコードのまま動かします)",
+                error.PermissionsChanged => "権限が変わっています。WEAVE を起動し直して、承認し直してください (古いコードのまま動かします)",
+                error.FileNotFound => "ファイルが見つかりません (古いコードのまま動かします)",
+                else => "読み込めませんでした (古いコードのまま動かします)",
+            };
+            log.warn("Reload: '{s}' (Node {}) — {s}: {any}", .{ name, node_id, reason, err });
+            var buf: [512]u8 = undefined;
+            var w = std.io.Writer.fixed(&buf);
+            w.print("{f}", .{std.json.fmt(.{ .node_id = node_id, .name = name, .reason = reason, .@"error" = @errorName(err) }, .{})}) catch {};
+            self.bus.publish("core.node.reload_failed", w.buffered(), .Transient, 0) catch {};
+        }
+    }
+
+    fn reloadPluginInner(self: *Core, meta: *@import("plugin_manager.zig").PluginMetadata) !void {
+        if (meta.subscriber == null or meta.instance == null) return error.NotReloadable; // 別プロセスのプラグイン
+        const wasm_buffer = try std.fs.cwd().readFileAlloc(self.allocator, meta.wasm_path, 1024 * 1024);
+        var owned = false;
+        defer if (!owned) self.allocator.free(wasm_buffer);
+        const manifest_bytes = try std.fs.cwd().readFileAlloc(self.allocator, meta.manifest_path, 1024 * 1024);
+        defer self.allocator.free(manifest_bytes);
+
+        try self.verifyPluginSignature(meta.wasm_path, wasm_buffer, manifest_bytes);
+        const stripped = try self.verifyApproval(meta.wasm_path, wasm_buffer, manifest_bytes);
+        defer if (stripped) |b| self.allocator.free(b);
+        const effective = stripped orelse manifest_bytes;
+
+        const parsed = try @import("manifest.zig").Manifest.parse(self.allocator, effective);
+        var parsed_owned = false;
+        defer if (!parsed_owned) parsed.deinit();
+        if (!sameAuthority(&meta.manifest_parsed.value, &parsed.value)) return error.PermissionsChanged;
+
+        const module = try self.runtime.loadModule(wasm_buffer);
+        errdefer if (!owned) @import("wasm_runtime.zig").wamr.wasm_runtime_unload(module);
+        try self.pm.swapCode(meta, module, wasm_buffer, parsed);
+        owned = true;
+        parsed_owned = true;
+    }
+
+    /// 差し替えてよいか: 名前・セル・権限・送信の上限が前とまったく同じ
+    fn sameAuthority(a: *const @import("manifest.zig").Manifest, b: *const @import("manifest.zig").Manifest) bool {
+        const eqList = struct {
+            fn f(x: []const []const u8, y: []const []const u8) bool {
+                if (x.len != y.len) return false;
+                for (x, y) |p, q| if (!std.mem.eql(u8, p, q)) return false;
+                return true;
+            }
+        }.f;
+        if (!std.mem.eql(u8, a.name, b.name)) return false;
+        if ((a.cell == null) != (b.cell == null)) return false;
+        if (a.cell) |c| if (!std.mem.eql(u8, c, b.cell.?)) return false;
+        return eqList(a.permissions.publish, b.permissions.publish) and
+            eqList(a.permissions.subscribe, b.permissions.subscribe) and
+            eqList(a.permissions.data_access, b.permissions.data_access) and
+            a.rate_limit_eps == b.rate_limit_eps;
+    }
+
     /// Wasmプラグインをロードして初期化する
     pub fn loadPlugin(self: *Core, wasm_path: []const u8) !void {
         const wasm_buffer = try std.fs.cwd().readFileAlloc(self.allocator, wasm_path, 1024 * 1024);
@@ -662,4 +737,27 @@ test "Core: approval — unapproved and permission growth are rejected in strict
     const sv = try approval.parseManifest(a, stripped);
     try std.testing.expectEqual(@as(usize, 1), sv.permissions.publish.len);
     try std.testing.expectEqualStrings("ext.p.out", sv.permissions.publish[0]);
+}
+
+test "reload: only a manifest with exactly the same authority can be swapped in (#33)" {
+    const a = std.testing.allocator;
+    const M = @import("manifest.zig").Manifest;
+    const base = try M.parse(a, "{\"name\":\"k\",\"version\":\"1\",\"permissions\":{\"publish\":[\"core.obs.request.SetSceneItemEnabled\"],\"subscribe\":[\"core.system.tick\"]}}");
+    defer base.deinit();
+    const code_only = try M.parse(a, "{\"name\":\"k\",\"version\":\"2\",\"description\":\"new\",\"permissions\":{\"publish\":[\"core.obs.request.SetSceneItemEnabled\"],\"subscribe\":[\"core.system.tick\"]}}");
+    defer code_only.deinit();
+    const more = try M.parse(a, "{\"name\":\"k\",\"version\":\"2\",\"permissions\":{\"publish\":[\"core.obs.request.SetSceneItemEnabled\",\"ext.k.x\"],\"subscribe\":[\"core.system.tick\"]}}");
+    defer more.deinit();
+    const renamed = try M.parse(a, "{\"name\":\"k2\",\"version\":\"1\",\"permissions\":{\"publish\":[\"core.obs.request.SetSceneItemEnabled\"],\"subscribe\":[\"core.system.tick\"]}}");
+    defer renamed.deinit();
+    const other_cell = try M.parse(a, "{\"name\":\"k\",\"version\":\"1\",\"cell\":\"plugin.x\",\"permissions\":{\"publish\":[\"core.obs.request.SetSceneItemEnabled\"],\"subscribe\":[\"core.system.tick\"]}}");
+    defer other_cell.deinit();
+    const pii = try M.parse(a, "{\"name\":\"k\",\"version\":\"1\",\"permissions\":{\"publish\":[\"core.obs.request.SetSceneItemEnabled\"],\"subscribe\":[\"core.system.tick\"],\"data_access\":[\"pii\"]}}");
+    defer pii.deinit();
+
+    try std.testing.expect(Core.sameAuthority(&base.value, &code_only.value));
+    try std.testing.expect(!Core.sameAuthority(&base.value, &more.value));
+    try std.testing.expect(!Core.sameAuthority(&base.value, &renamed.value));
+    try std.testing.expect(!Core.sameAuthority(&base.value, &other_cell.value));
+    try std.testing.expect(!Core.sameAuthority(&base.value, &pii.value));
 }
