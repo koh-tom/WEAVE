@@ -467,6 +467,17 @@ pub fn main() !void {
         };
     }
 
+    // プラグインの差し替え (#33): ファイルを見張り、書き換わったら検証して差し替える
+    var maybe_watcher: ?*@import("core/hot_reload.zig").Watcher = null;
+    if (config.watch_plugins) {
+        if (@import("core/hot_reload.zig").Watcher.init(allocator, &core)) |w| {
+            w.start() catch |err| log.warn("Reload: cannot start the watcher: {any}", .{err});
+            log.info("Reload: {d} 個のプラグインを見張ります。.wasm / manifest を書き換えると差し替えます (権限が変わったら差し替えません)", .{w.count()});
+            maybe_watcher = w;
+        } else |err| log.warn("Reload: cannot start the watcher: {any}", .{err});
+    }
+    defer if (maybe_watcher) |w| w.deinit();
+
     // 3. ネイティブノード (Twitch)
     // --no-twitch 指定時は Twitch 系スレッドを一切起動しない
     // (Dashboard の「草ラッシュ」ボタン等、外部からの pub のみで発火させたい時に使う)
@@ -653,6 +664,7 @@ pub fn main() !void {
     run_mutex.unlock();
 
     // 6. シャットダウンシーケンス (一斉に停止合図を送る)
+    if (maybe_watcher) |w| w.running.store(false, .release);
     if (snapshot) |*sn| sn.stop();
     dashboard.stop();
     if (maybe_mock_obs) |o| o.stop();
@@ -688,6 +700,7 @@ test {
     _ = @import("core/manifest.zig");
     _ = @import("core/plugin_manager.zig");
     _ = @import("core/core.zig");
+    _ = @import("core/hot_reload.zig");
     _ = @import("core/rate_limiter.zig");
     _ = @import("core/audit_log.zig");
     _ = @import("core/journal.zig");

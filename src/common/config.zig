@@ -49,6 +49,8 @@ pub const Config = struct {
     isolate_plugin_names: std.ArrayListUnmanaged([]const u8) = .{},
     mock_twitch_scenario: ?[]const u8 = null,
     no_twitch: bool = false,
+    /// 読み込んだプラグインのファイルを見張り、書き換わったら差し替える (#33, 開発向け。既定はオフ)
+    watch_plugins: bool = false,
     // 署名検証 (トラストアンカー Stage 1): "off" | "warn" | "strict"
     signature_mode: []const u8 = "off",
     trust_keys_path: []const u8 = ".weave/trusted_keys",
@@ -179,6 +181,7 @@ pub const Config = struct {
                 }
                 if (obj.get("mock_obs")) |v| self.mock_obs = v.bool;
                 if (obj.get("no_twitch")) |v| self.no_twitch = v.bool;
+                if (obj.get("watch_plugins")) |v| self.watch_plugins = v.bool;
                 if (obj.get("gate_port")) |v| self.gate_port = @intCast(v.integer);
                 if (obj.get("vts_gate_port")) |v| self.vts_gate_port = @intCast(v.integer);
                 if (obj.get("vts_port")) |v| self.vts_port = @intCast(v.integer);
@@ -472,6 +475,8 @@ pub const Config = struct {
                 self.mock_twitch_scenario = try allocator.dupe(u8, args[i]);
             } else if (std.mem.eql(u8, arg, "--no-twitch")) {
                 self.no_twitch = true;
+            } else if (std.mem.eql(u8, arg, "--watch-plugins")) {
+                self.watch_plugins = true;
             } else if (std.mem.eql(u8, arg, "--obs-host")) {
                 i += 1;
                 if (i >= args.len) return error.ArgumentMissing;
@@ -688,6 +693,8 @@ fn printHelp() void {
         \\  --twitch <channel>   Twitch channel to join (default: SqLA)
         \\  --mock-twitch <path> Path to mock Twitch jsonl scenario (replaces real Twitch IRC)
         \\  --no-twitch          Disable Twitch entirely (button-only demo mode)
+        \\  --watch-plugins      Swap in a plugin when its .wasm / manifest changes (for development;
+        \\                       same signature / approval checks; permissions must not change)
         \\  --obs-host <host>    OBS WebSocket host (default: 127.0.0.1)
         \\  --obs-port <port>    OBS WebSocket port (default: 4455)
         \\  --obs-pass <pass>    OBS WebSocket password (default: obs-password)
