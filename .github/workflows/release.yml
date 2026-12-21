@@ -54,4 +54,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" dist/* --title "WEAVE $GITHUB_REF_NAME" \
-            --notes "Linux x86_64 版 (WSL2 でも動きます)。入れる前に docs/VERIFY.md の手順で署名とハッシュを確かめてください。"
+            --notes "Linux x86_64 版 (tar.gz) と Windows x86_64 版 (zip。展開して weave.exe をダブルクリック)。入れる前に docs/VERIFY.md の手順で署名とハッシュを確かめてください。"
